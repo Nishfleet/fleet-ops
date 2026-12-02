@@ -6,6 +6,17 @@ model_list:
 # Paid plans (owner roster, fleet-ops#10935, 2026-11-01): Command Code, OpenCode Go, z.ai, MiniMax, Alibaba.
 # Plain rows: no order, weight, row cooldown or 429 park. A failed call is retried, then falls back (router_settings).
 # Command Code carries z-ai/glm-5.3-flash only, 10 USD/day per row (fleet-ops#9744): a money cap, not a park.
+# From 2026-11-29 the endpoint answered HTTP 400 BadRequestError to every call on this model
+# (fleet-ops#12172: the provider's own "You have insufficient credits to make this request"
+# text - the account balance ran out; zero successes since the 2026-11-29 restart, worker
+# traffic and probe draws alike refused, both rows exporting litellm_deployment_state 1), and
+# v1.105.0 never cools a 400 on its own (litellm/router_utils/cooldown_handlers.py,
+# _is_cooldown_required: only 401/404/408/429 cool), so every fresh session that drew a row
+# paid the 400 at the caller. These rows carry the vendor's own deployment-level opt-in, model_info.allowed_fails_policy (read by
+# _get_deployment_cooldown_policy; docs.litellm.ai/docs/routing): the first 400 cools the row for
+# the router's 60 s cooldown, the granted BadRequestErrorRetries: 1 retry lands on a healthy peer,
+# and the row re-probes the endpoint on its next draw after expiry - no bench and no removal, the
+# recharge decision stays with Nish (needs-nish-decision). Rollback: delete the two keys.
 - model_name: worker-capable
   litellm_params:
     model: openai/z-ai/glm-5.3-flash
@@ -24,6 +35,8 @@ model_list:
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
     id: commandcode-glm53flash-worker-capable
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
 - model_name: worker-capable
   litellm_params:
     model: openai/z-ai/glm-5.3-flash
@@ -42,6 +55,8 @@ model_list:
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
     id: commandcode-glm53flashb-worker-capable
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
 - model_name: worker-capable
   litellm_params:
     model: openai/deepseek-v4.1-flash
