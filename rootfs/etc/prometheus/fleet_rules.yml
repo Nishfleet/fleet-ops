@@ -268,6 +268,27 @@ groups:
       # counter's next rise (12:13 UTC), no rule change; the window stays 24 hours.
       # The issue also filed a blank instance bullet (this alert's only identity label
       # is api_base), so the filing template now falls back to api_base too.
+      # fleet-ops#12172 (seen live 2026-11-29): CommandCode again, but this time the rows
+      # are refused, not undrawn. From 2026-11-29 the endpoint answered HTTP 400
+      # BadRequestError to every z-ai/glm-5.3-flash call - the provider's own
+      # "You have insufficient credits to make this request" text: the account balance ran
+      # out. No success counter series since the 2026-11-29 restart, both rows exporting
+      # litellm_deployment_state 1 (partial outage), and every attempt, worker traffic and
+      # probe draws alike, refused - 47 counted 400s by 2026-12-02, with fresh-session probe
+      # draws putting 6 of 14 caller calls through the refusal. A 400 is not a 429 wall,
+      # so the closing branch keeps the plan loud: the alert fired at the 24-hour mark and
+      # stays firing until the provider answers 200 again, which is the recharge page the
+      # standing rules keep with Nish (a quota or limit error is never evidence a row is
+      # dead; the rows stay in the roster and removal needs his yes). The caller-side
+      # bleed is fixed in config/litellm-proxy.yaml: the two rows carry
+      # model_info.allowed_fails_policy {BadRequestErrorAllowedFails: 0}, the vendor's
+      # deployment-level opt-in that makes a 400 cool the row for the router's 60 s
+      # (litellm/router_utils/cooldown_handlers.py
+      # _has_explicit_allowed_fails_policy_for_exception; docs.litellm.ai/docs/routing), so
+      # the granted BadRequestErrorRetries: 1 retry lands on a healthy peer and a fresh
+      # session no longer pays the 400 at the caller; the row re-probes on its next draw
+      # after expiry. tests/test_router_dead_rows_walk.py drills the walk,
+      # config/prometheus-tests/paid-plan-idle.test.yml holds the firing-and-resolve shape.
       # https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/
       # https://prometheus.io/docs/prometheus/latest/querying/functions/ (increase,
       # present_over_time)
