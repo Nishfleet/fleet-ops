@@ -66,19 +66,29 @@ def test_paid_plan_idle_alert_covers_every_paid_router_endpoint():
     """PaidPlanIdle (rootfs/etc/prometheus/fleet_rules.yml) watches the router-facing plans by hardcoding
     their api_base values in a regex, because Prometheus cannot read config/paid-plans.json; this test is
     the pair's guard, like test_every_live_paid_plan_keeps_a_router_row (fleet-ops#11845).
+
+    The expr carries one copy of that list per branch, so every full copy must be identical (a plan added
+    to one branch and not the others is drift). A copy narrower than the full list is a per-plan
+    exception and must name exactly one plan: only CommandCode has been seen walling with a 400, so only
+    its api_base takes that status beside 429 (fleet-ops#12174).
     """
     alerts = [r for g in yaml.safe_load((ROOT / "rootfs/etc/prometheus/fleet_rules.yml").read_text())["groups"] for r in g["rules"] if r.get("alert") == "PaidPlanIdle"]
     assert len(alerts) == 1, "PaidPlanIdle is missing from fleet_rules.yml"
     found = re.findall(r'api_base=~"([^"]+)"', alerts[0]["expr"])
     assert found, "PaidPlanIdle must select endpoints by the router's api_base label"
-    assert len(set(found)) == 1, f"PaidPlanIdle's {len(found)} api_base regexes differ; every copy in its expr must be identical"
     # The expr is a PromQL string: "\\." there is the regex "\\.".
-    pattern = found[0].replace("\\\\", "\\")
-    uncovered = [
-        p["name"] for p in _plans()
-        if p.get("via") != "pi-provider" and not re.fullmatch(pattern, p["api_base"] + "/v1/messages")
-    ]
-    assert not uncovered, f"paid plans PaidPlanIdle does not watch: {uncovered}. Add the plan's api_base to its regex in rootfs/etc/prometheus/fleet_rules.yml; plans marked `via` are out of scope"
+    patterns = [f.replace("\\\\", "\\") for f in found]
+    plans = [p for p in _plans() if p.get("via") != "pi-provider"]
+    bases = [p["api_base"] + "/v1/messages" for p in plans]
+    full = [pat for pat in patterns if all(re.fullmatch(pat, b) for b in bases)]
+    assert full, f"no api_base regex in PaidPlanIdle watches every paid plan: {bases}"
+    assert len(set(full)) == 1, f"PaidPlanIdle's {len(full)} full api_base regexes differ; every copy in its expr must be identical"
+    for pat, raw in zip(patterns, found):
+        hit = [p["name"] for p in plans if re.fullmatch(pat, p["api_base"] + "/v1/messages")]
+        assert len(hit) == len(plans) or len(hit) == 1, (
+            f"PaidPlanIdle's api_base regex {raw!r} watches {len(hit)} plans ({hit}); a copy is either the "
+            f"full plan list or a one-plan exception like CommandCode's 400 status (fleet-ops#12174)"
+        )
 
 
 REMOVED_PROVIDER_HOSTS = frozenset({"api.cline.bot", "ollama.com"})
