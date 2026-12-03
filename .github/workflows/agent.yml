@@ -426,10 +426,7 @@ jobs:
         env: {GH_TOKEN: "${{ steps.app-token.outputs.token }}"}
         run: |
           set -euo pipefail
-          # grep reads the labels through a process substitution, not a pipe: `grep -q`
-          # in a pipeline leaves the writer with SIGPIPE under pipefail (ShellCheck
-          # SC2337), so a match made the step fail on gh's exit status.
-          if [ -n "$PR" ] || ! grep -qx true < <(gh issue view "$ISSUE" -R "$REPO" --json labels --jq 'any(.labels[]; .name == "gardener")'); then echo "::error::the worker changed nothing"; exit 1; fi
+          if [ -n "$PR" ] || ! gh issue view "$ISSUE" -R "$REPO" --json labels --jq 'any(.labels[]; .name == "gardener")' | grep -qx true; then echo "::error::the worker changed nothing"; exit 1; fi
           gh issue edit "$ISSUE" -R "$REPO" --remove-label agent-in-progress
           gh issue close "$ISSUE" -R "$REPO" --reason completed --comment "gardener: nothing to change this week, see $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
       # The work job can be skipped (a round the lane closed: a merged PR's round,
