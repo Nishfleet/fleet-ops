@@ -79,10 +79,15 @@ def test_hermes_login_unit_writes_the_hosts_yml_gh_reads(mint):
         mint.mode.write_text("fail\n")
         start = ctl("start", unit.name)
         assert start.returncode != 0, "a fresh token file made this start skip instead of minting"
+        state = ctl("show", unit.name, "-p", "ActiveState", "-p", "SubState").stdout
+        assert "ActiveState=activating" in state and "SubState=auto-restart" in state, state
         assert sh([*SUDO, "cat", str(hosts)]).stdout == body, "a failed mint replaced a login Hermes is still reading"
         journal = sh([*SUDO, "journalctl", *SCOPE, "--no-pager", "-u", unit.name]).stdout
         assert not re.search(r"ghs_stub_\d|eyJ", journal), "the token or the App JWT reached the journal"
     finally:
+        # A failed run is in auto-restart (Restart=on-failure); stop it before
+        # removing the unit, or the retry outlives the stub these tests use.
+        ctl("stop", unit.name)
         ctl("reset-failed", unit.name)
         sh([*SUDO, "rm", "-f", str(target)])
         sh([*SUDO, "rm", "-rf", str(run)])

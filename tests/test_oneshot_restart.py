@@ -1,4 +1,4 @@
-"""The nightly oneshots retry themselves with systemd's Restart=, and stop retrying.
+"""The oneshots that must not sit failed retry themselves with systemd's Restart=.
 
 Restart=on-failure is allowed for Type=oneshot
 (https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#Restart=).
@@ -6,6 +6,8 @@ A unit in auto-restart is `activating`, not `failed`, so SystemUnitFailed only s
 that keeps failing once the start limit ends the retries
 (https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#StartLimitIntervalSec=interval).
 The play no longer re-runs failed oneshots itself (fleet-ops#10935 glue audit).
+The Hermes token mint is every 20 minutes, not nightly, and a single transient
+GitHub or network failure must not hold it failed until the next timer run.
 """
 import configparser
 import re
@@ -14,7 +16,7 @@ from pathlib import Path
 import ansible_host
 
 ROOT = Path(__file__).resolve().parent.parent
-ONESHOTS = ["fleet-update.service", "restic-r2-backup.service"]
+ONESHOTS = ["fleet-update.service", "restic-r2-backup.service", "fleet-hermes-github-token.service"]
 SECONDS = {"s": 1, "min": 60, "h": 3600}
 
 
@@ -44,7 +46,7 @@ def assert_retries_then_fails(text: str) -> None:
     assert window > burst * (run + wait), "StartLimitIntervalSec must exceed burst * (TimeoutStartSec + RestartSec)"
 
 
-def test_each_nightly_oneshot_retries_then_fails() -> None:
+def test_each_oneshot_that_must_retry_does() -> None:
     for name in ONESHOTS:
         assert_retries_then_fails((ROOT / "rootfs/etc/systemd/system" / name).read_text())
 
