@@ -77,10 +77,17 @@ def test_hermes_login_unit_writes_the_hosts_yml_gh_reads(mint):
         assert sh([*SUDO, "stat", "-c", "%a", str(run)]).stdout.strip() == "700"
         sh([*SUDO, "touch", "-d", f"@{int(time.time()) - 1000}", str(hosts)], check=True)
         mint.mode.write_text("fail\n")
-        start = ctl("start", unit.name)
-        assert start.returncode != 0, "a fresh token file made this start skip instead of minting"
-        state = ctl("show", unit.name, "-p", "ActiveState", "-p", "SubState").stdout
-        assert "ActiveState=activating" in state and "SubState=auto-restart" in state, state
+        # With Restart=on-failure a start job stays open through the retries
+        # (the unit is activating, not failed), so do not wait for it: start
+        # without blocking and read the state the failed run leaves.
+        assert ctl("start", "--no-block", unit.name).returncode == 0
+        for _ in range(40):
+            state = ctl("show", unit.name, "-p", "ActiveState", "-p", "SubState").stdout
+            if "SubState=auto-restart" in state:
+                break
+            time.sleep(0.25)
+        assert "ActiveState=activating" in state and "SubState=auto-restart" in state, \
+            "a fresh token file made this start skip, or the failed mint is not retrying: " + state
         assert sh([*SUDO, "cat", str(hosts)]).stdout == body, "a failed mint replaced a login Hermes is still reading"
         journal = sh([*SUDO, "journalctl", *SCOPE, "--no-pager", "-u", unit.name]).stdout
         assert not re.search(r"ghs_stub_\d|eyJ", journal), "the token or the App JWT reached the journal"
