@@ -6,6 +6,7 @@ model_list:
 # Paid plans (owner roster, fleet-ops#10935, 2026-11-01): Command Code, OpenCode Go, z.ai, MiniMax, Alibaba.
 # Plain rows: no order, weight, row cooldown or 429 park. A failed call is retried, then falls back (router_settings).
 # Command Code carries z-ai/glm-5.3-flash only, 10 USD/day per row (fleet-ops#9744): a money cap, not a park.
+# The two worker-capable Command Code rows park on a 400: the plan's balance is drained (fleet-ops#12180), long note 23.
 - model_name: worker-capable
   litellm_params:
     model: openai/z-ai/glm-5.3-flash
@@ -19,11 +20,16 @@ model_list:
     output_cost_per_token: 1.2e-06
     max_budget: 10.0
     budget_duration: 1d
+    # The plan's prepaid balance is empty (fleet-ops#12180, long note 23): a 400 answers before the call is billed,
+    # but LiteLLM parks nothing on a 400 unless the row's own allowed_fails_policy names it. Re-probe every 6 h.
+    cooldown_time: 21600
   model_info:
     mode: chat
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
     id: commandcode-glm53flash-worker-capable
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
 - model_name: worker-capable
   litellm_params:
     model: openai/z-ai/glm-5.3-flash
@@ -37,11 +43,16 @@ model_list:
     output_cost_per_token: 1.2e-06
     max_budget: 10.0
     budget_duration: 1d
+    # The plan's prepaid balance is empty (fleet-ops#12180, long note 23): a 400 answers before the call is billed,
+    # but LiteLLM parks nothing on a 400 unless the row's own allowed_fails_policy names it. Re-probe every 6 h.
+    cooldown_time: 21600
   model_info:
     mode: chat
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
     id: commandcode-glm53flashb-worker-capable
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
 - model_name: worker-capable
   litellm_params:
     model: openai/deepseek-v4.1-flash
