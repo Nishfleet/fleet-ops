@@ -7,7 +7,9 @@
 # wall) is used, not idle: while the router holds a 429 refusal for the plan
 # inside the window it stays quiet, a refusal older than the window is stale and
 # does not silence it, and the silence after a restart with neither successes
-# nor refusals recorded still fires (fleet-ops#11985).
+# nor refusals recorded still fires (fleet-ops#11985). A plan whose every row is
+# unhealthy is refused by the provider, not idle: its alert carries cause=dead,
+# and the contact point files it needs-nish-decision (fleet-ops#12191).
 # https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/
 rule_files:
   - ../../rootfs/etc/prometheus/fleet_rules.yml
@@ -351,3 +353,53 @@ tests:
       - eval_time: 36h
         alertname: PaidPlanIdle
         exp_alerts: []
+
+  # fleet-ops#12191 (seen live 2026-12-06): CommandCode's prepaid balance ran
+  # out. The last successes were 2026-11-29; from 2026-11-30 every call answered
+  # 400 Openai.BadRequestError ("You have insufficient credits..."); both rows'
+  # health checks failed. The plan is not idle, so the alert still fires, but
+  # every row is unhealthy: its cause is dead and the contact point hands it to
+  # Nish (a top-up or a cancel), not to a worker probe that cannot clear it.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",model_id="commandcode-glm53flash-worker-capable"}'
+        values: '100x40'
+      - series: 'litellm_deployment_state{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",api_provider="openai",model_id="commandcode-glm53flash-worker-capable",litellm_model_name="z-ai/glm-5.3-flash"}'
+        values: '1x40'
+      - series: 'litellm_deployment_state{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1/responses",model_id="commandcode-glm53flashb-worker-capable",litellm_model_name="z-ai/glm-5.3-flash"}'
+        values: '1x40'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",exception_status="400",exception_class="Openai.BadRequestError",model_id="commandcode-glm53flashb-worker-capable"}'
+        values: '1+1x40'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cause: dead
+              api_base: https://api.commandcode.ai/provider/v1
+            exp_annotations:
+              summary: "paid plan https://api.commandcode.ai/provider/v1 has had no successful router response for 24 hours"
+              description: "The router answered no successful response for paid-plan endpoint https://api.commandcode.ai/provider/v1 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
+
+  # The same idle plan with one healthy row is not dead: min() is 0, the alert
+  # still fires (no call landed), and it stays agent-ready so a probe can use
+  # the healthy row instead of stopping at Nish.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",model_id="commandcode-glm53flash-worker-capable"}'
+        values: '100x40'
+      - series: 'litellm_deployment_state{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",api_provider="openai",model_id="commandcode-glm53flash-worker-capable",litellm_model_name="z-ai/glm-5.3-flash"}'
+        values: '0x40'
+      - series: 'litellm_deployment_state{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1/responses",model_id="commandcode-glm53flashb-worker-capable",litellm_model_name="z-ai/glm-5.3-flash"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              api_base: https://api.commandcode.ai/provider/v1
+            exp_annotations:
+              summary: "paid plan https://api.commandcode.ai/provider/v1 has had no successful router response for 24 hours"
+              description: "The router answered no successful response for paid-plan endpoint https://api.commandcode.ai/provider/v1 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
