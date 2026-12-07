@@ -67,9 +67,15 @@ def test_paid_plan_idle_alert_covers_every_paid_router_endpoint():
     their api_base values in a regex, because Prometheus cannot read config/paid-plans.json; this test is
     the pair's guard, like test_every_live_paid_plan_keeps_a_router_row (fleet-ops#11845).
     """
-    alerts = [r for g in yaml.safe_load((ROOT / "rootfs/etc/prometheus/fleet_rules.yml").read_text())["groups"] for r in g["rules"] if r.get("alert") == "PaidPlanIdle"]
+    rules = [r for g in yaml.safe_load((ROOT / "rootfs/etc/prometheus/fleet_rules.yml").read_text())["groups"] for r in g["rules"]]
+    alerts = [r for r in rules if r.get("alert") == "PaidPlanIdle"]
     assert len(alerts) == 1, "PaidPlanIdle is missing from fleet_rules.yml"
-    found = re.findall(r'api_base=~"([^"]+)"', alerts[0]["expr"])
+    # The base and the dead-plan gate live in recording rules (fleet-ops#12191):
+    # the alert reads the base twice (cause=dead or not) without copying the
+    # expression, so the regex moved there with the counters.
+    records = [r for r in rules if r.get("record") in {"paid_plan_idle:base", "paid_plan_state:min"}]
+    assert len(records) == 2, "PaidPlanIdle's base or state recording rule is missing from fleet_rules.yml"
+    found = re.findall(r'api_base=~"([^"]+)"', " ".join(r["expr"] for r in records))
     assert found, "PaidPlanIdle must select endpoints by the router's api_base label"
     assert len(set(found)) == 1, f"PaidPlanIdle's {len(found)} api_base regexes differ; every copy in its expr must be identical"
     # The expr is a PromQL string: "\\." there is the regex "\\.".
@@ -79,6 +85,26 @@ def test_paid_plan_idle_alert_covers_every_paid_router_endpoint():
         if p.get("via") != "pi-provider" and not re.fullmatch(pattern, p["api_base"] + "/v1/messages")
     ]
     assert not uncovered, f"paid plans PaidPlanIdle does not watch: {uncovered}. Add the plan's api_base to its regex in rootfs/etc/prometheus/fleet_rules.yml; plans marked `via` are out of scope"
+
+
+def test_paid_plan_idle_dead_plan_files_needs_nish():
+    """A plan whose every row is unhealthy is refused by the provider, not idle.
+
+    No worker can top up a prepaid balance, renew a key or cancel a row; that is
+    Nish's call (AGENTS.md, fleet-ops#12191). The rule labels it cause=dead and
+    the Prometheus contact point must file needs-nish-decision instead of the
+    worker queue, while a healthy-but-idle plan keeps the agent-ready path.
+    """
+    rules = [r for g in yaml.safe_load((ROOT / "rootfs/etc/prometheus/fleet_rules.yml").read_text())["groups"] for r in g["rules"]]
+    alert = next(r for r in rules if r.get("alert") == "PaidPlanIdle")
+    assert 'label_replace(paid_plan_idle:base, "cause", "dead", "api_base", ".*")' in alert["expr"]
+    assert "paid_plan_state:min > 0" in alert["expr"]
+    contact = yaml.safe_load((ROOT / "config/grafana/provisioning/alerting/cloudflare-spend-contact.yaml").read_text())
+    sink = next(c for c in contact["contactPoints"] if c["name"] == "prometheus-alert-dispatch")
+    template = sink["receivers"][0]["settings"]["payload"]["template"]
+    assert 'eq .Labels.cause "dead"' in template
+    assert 'coll.Slice "needs-nish-decision" "alert"' in template
+    assert 'coll.Slice "agent-ready" "strong-only" "alert"' in template
 
 
 REMOVED_PROVIDER_HOSTS = frozenset({"api.cline.bot", "ollama.com"})

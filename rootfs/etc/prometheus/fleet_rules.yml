@@ -271,7 +271,7 @@ groups:
       # https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/
       # https://prometheus.io/docs/prometheus/latest/querying/functions/ (increase,
       # present_over_time)
-      - alert: PaidPlanIdle
+      - record: paid_plan_idle:base
         expr: |
           (
             (
@@ -288,6 +288,43 @@ groups:
               sum by (api_base) ((label_replace(label_replace(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status="429"}, "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses")) unless (label_replace(label_replace(present_over_time(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status="429"}[24h] offset 24h), "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses"))) > 0
             )
           )
+
+      # fleet-ops#12191 (seen live 2026-12-06): the rule's other shape is a plan
+      # the provider refuses outright. CommandCode's prepaid balance ran out: its
+      # last successes were 2026-11-29, from 2026-11-30 every call answered 400
+      # Openai.BadRequestError ("You have insufficient credits..."), and both
+      # rows' health checks failed. The plan is not idle and a probe cannot clear
+      # it; only a top-up or a cancel (Nish's call, AGENTS.md) ends it. The base
+      # is a recording rule so the dead-plan gate can read it twice without
+      # copying the 20-line expression: min() over the same suffix-stripped state
+      # series is 0 when at least one row is healthy and >0 when every row is
+      # refused. A dead plan's alert carries cause=dead; the Grafana contact
+      # point files it needs-nish-decision instead of agent-ready, so no worker
+      # run is spent on a billing decision. The alert still fires: the plan is
+      # being paid for nothing until Nish acts, and that is the symptom the page
+      # exists for.
+      # https://prometheus.io/docs/prometheus/latest/configuration/recording_rules/
+      # https://prometheus.io/docs/prometheus/latest/querying/operators/#aggregation-operators
+      - record: paid_plan_state:min
+        expr: |
+          min by (api_base) (
+            label_replace(
+              label_replace(
+                litellm_deployment_state{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*"},
+                "api_base", "$1", "api_base", "(.*)/v1/messages"
+              ),
+              "api_base", "$1", "api_base", "(.*/v1)/responses"
+            )
+          )
+      - alert: PaidPlanIdle
+        expr: |
+          label_replace(paid_plan_idle:base, "cause", "dead", "api_base", ".*")
+          and on (api_base)
+          (paid_plan_state:min > 0)
+          or
+          paid_plan_idle:base
+          unless on (api_base)
+          (paid_plan_state:min > 0)
         labels:
           severity: warning
         annotations:
