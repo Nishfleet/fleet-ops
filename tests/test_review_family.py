@@ -348,4 +348,4 @@ def test_the_verdict_holds_an_approval_of_a_cut_diff():
     step = verdict["steps"][0]
     assert step["env"]["CUT"] == "${{ needs.review.outputs.cut }}"
     assert JOB["outputs"]["cut"] == "${{ steps.ai.outputs.cut }}"
-    assert '[ "$CUT" != 1 ] || { event=COMMENT;' in step["run"]
+    assert '[ "${CUT:-}" != 1 ] || { event=COMMENT;' in step["run"]

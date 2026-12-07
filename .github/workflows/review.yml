@@ -177,7 +177,7 @@ jobs:
             *) lead='' ;;
           esac
           [ "$event" != APPROVE ] || [ "$lead" = 1 ] || { event=COMMENT; REVIEW+=$'\n\nHeld for the owner: only the lead reviewer approves.'; owner_hold=1; }
-          [ "$event" != APPROVE ] || [ "$CUT" != 1 ] || { event=COMMENT; REVIEW+=$'\n\nHeld for the owner: the diff was too large to review whole.'; owner_hold=1; }
+          [ "$event" != APPROVE ] || [ "${CUT:-}" != 1 ] || { event=COMMENT; REVIEW+=$'\n\nHeld for the owner: the diff was too large to review whole.'; owner_hold=1; }
           # GitHub counts the code owner's own pull request as owner-reviewed, so the bot's
           # approval alone merged fleet-ops#11741. The bot never approves the owner's pull request.
           [ "$event" != APPROVE ] || [ "$author" != nish3451 ] || { event=COMMENT; REVIEW+=$'\n\nHeld for the owner: the owner opened this pull request.'; owner_hold=1; }
