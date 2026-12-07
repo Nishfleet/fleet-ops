@@ -336,7 +336,7 @@ def test_a_failed_group_hands_the_review_to_the_next_in_its_chain(tmp_path, bran
 
 
 def test_a_large_diff_is_cut_and_marked(tmp_path):
-    outcome, called, out = run_job(tmp_path, "lead/x", DIFF_CAP="3")
+    outcome, _, out = run_job(tmp_path, "lead/x", DIFF_CAP="3")
     assert outcome == "success" and "cut=1" in out
     assert "(diff cut at 3 of" in (tmp_path / "prompt.md").read_text()
     _, _, out = run_job(tmp_path, "lead/x")
