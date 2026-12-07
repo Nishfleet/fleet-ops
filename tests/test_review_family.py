@@ -58,7 +58,7 @@ import os, sys
 sys.stdin.read()
 provider, model = (sys.argv[sys.argv.index(f) + 1] for f in ("--provider", "--model"))
 open(os.path.join(os.environ["RUNNER_TEMP"], "model"), "a").write(f"{provider}/{model}\n")
-if provider in os.environ.get("PI_FAIL", ""):
+if provider in os.environ.get("PI_FAIL", "") or model in os.environ.get("PI_FAIL", "").split():
     sys.exit(1)
 print("Looks fine.\nVERDICT: APPROVE")
 '''
@@ -158,13 +158,13 @@ def test_grok_does_not_run_when_the_router_answered(tmp_path):
     assert "Review (review-any," in out
 
 
-@pytest.mark.parametrize("branch, runs, first", [
-    ("agent/issue-7", [(7, "pi")], "litellm/review-claude"),
-    ("lead/x", [], "litellm/review-any"),
+@pytest.mark.parametrize("branch, runs, chain", [
+    ("agent/issue-7", [(7, "pi")], ["litellm/review-claude", "litellm/review-fable"]),
+    ("lead/x", [], ["litellm/review-any", "litellm/review-qwen"]),
 ], ids=["pi-build", "other-build"])
-def test_grok_reviews_every_build_when_the_router_step_failed(tmp_path, branch, runs, first):
+def test_grok_reviews_every_build_when_the_router_step_failed(tmp_path, branch, runs, chain):
     outcome, called, out = run_job(tmp_path, branch, [push()], runs, PI_FAIL="litellm")
-    assert (outcome, called) == ("success", [first, "xai-oauth/grok-4.7"])
+    assert (outcome, called) == ("success", [*chain, "xai-oauth/grok-4.7"])
     assert "Review (grok-4.7," in out and "VERDICT: APPROVE" in out
     assert JOB["outputs"]["review"] == "${{ steps.ai.outputs.review || steps.grok.outputs.review }}"
 
@@ -321,3 +321,31 @@ def test_claude_over_its_max_budget_ends_the_review_instead_of_another_model_ans
     answer, failure = asyncio.run(drill())
     assert answer == "claude answered"
     assert "budget" in failure.lower()
+
+
+@pytest.mark.parametrize("branch, runs, failed, answered", [
+    ("agent/issue-7", [(7, "pi")], "review-claude", "review-fable"),
+    ("lead/x", [], "review-any", "review-qwen"),
+], ids=["lead-to-lead", "any-to-qwen"])
+def test_a_failed_group_hands_the_review_to_the_next_in_its_chain(tmp_path, branch, runs, failed, answered):
+    """Owner 2026-12-07 ("we got other AIs too"): one failed seat never stalls a review. A lead
+    tries the other lead, review-any tries review-qwen, and the output names who answered."""
+    outcome, called, out = run_job(tmp_path, branch, [push()], runs, PI_FAIL=failed)
+    assert (outcome, called) == ("success", [f"litellm/{failed}", f"litellm/{answered}"])
+    assert f"model<<REVIEW_END\n{answered}\nREVIEW_END" in out and f"Review ({answered}," in out
+
+
+def test_a_large_diff_is_cut_and_marked(tmp_path):
+    outcome, called, out = run_job(tmp_path, "lead/x", DIFF_CAP="3")
+    assert outcome == "success" and "cut=1" in out
+    assert "(diff cut at 3 of" in (tmp_path / "prompt.md").read_text()
+    _, _, out = run_job(tmp_path, "lead/x")
+    assert "cut=1" not in out
+
+
+def test_the_verdict_holds_an_approval_of_a_cut_diff():
+    verdict = yaml.safe_load((ROOT / ".github/workflows/review.yml").read_text())["jobs"]["verdict"]
+    step = verdict["steps"][0]
+    assert step["env"]["CUT"] == "${{ needs.review.outputs.cut }}"
+    assert JOB["outputs"]["cut"] == "${{ steps.ai.outputs.cut }}"
+    assert '[ "$CUT" != 1 ] || { event=COMMENT;' in step["run"]

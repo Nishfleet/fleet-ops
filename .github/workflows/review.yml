@@ -38,6 +38,8 @@ jobs:
       # The router group that answered, or grok-4.7 from the Grok step: the verdict job
       # approves only a lead reviewer's verdict (owner 2026-11-13: "AI decides but only opus 5.5").
       model: ${{ steps.ai.outputs.model || steps.grok.outputs.model }}
+      # Set when the reviewer saw only the first DIFF_CAP bytes of the diff.
+      cut: ${{ steps.ai.outputs.cut }}
     steps:
       # A senior round is reviewed by Fable 5.2 on the owner's decision (fleet-ops#11964, 2026-11-13); the run name still says engine=pi there, so the step looks for the senior comment instead.
       - name: Review with an AI from another family than the builder's
@@ -51,10 +53,12 @@ jobs:
           PR_TEXT: >-
             .author.login as $a | "# \(.title)\n\n\(.body)\n\n# Your last review\n\([.reviews[] | select(.author.login == "nishfleet-approver")] | last | .body // "none")\n\n# The author's answers\n\([.comments[] | select(.author.login == $a) | .body] | join("\n---\n"))"
         # Claude reviews only a head the lane App pushed from a pi run (GLM, DeepSeek or MiniMax).
-        # review-claude and review-fable have no fallback in the router, so a failed call there
-        # ends the review and the Grok step below answers it; no other model answers under a
-        # lead's name. review-any (Qwen, GLM, DeepSeek; never Claude or MiniMax) has one row,
-        # whose failure cools it.
+        # No review group falls back inside the router (fleet-ops#11975). This step walks its own
+        # short chain instead, so one expired login or walled seat never stalls a review (owner
+        # 2026-12-07: "we got other AIs too"): a lead group tries the other lead (Opus 5.5 and
+        # Fable 5.2 are both leads), review-any tries review-qwen, and the Grok step below is the
+        # last resort. The output names the group that answered, so nothing answers under
+        # another model's name, and pi's error is printed so a failure says why.
         # https://docs.litellm.ai/docs/proxy/reliability#fallbacks
         # https://docs.litellm.ai/docs/routing
         # https://docs.github.com/en/rest/repos/repos#list-repository-activities
@@ -81,13 +85,39 @@ jobs:
           case "$BRANCH" in agent/issue-*)
             ticket=$(gh api "repos/$REPO/issues/${BRANCH#agent/issue-}" --jq '.title + "\n\n" + (.body // "")') || ticket='(the ticket could not be read)'
           ;; esac
+          gh api "repos/$REPO/pulls/$PR" -H 'Accept: application/vnd.github.diff' > "$RUNNER_TEMP/diff.full"
+          # A diff past the cap timed the router out (2026-12-01). The reviewer gets the first
+          # DIFF_CAP bytes and the full file list, and the verdict job holds an approval of a
+          # cut diff for the owner, since the reviewer did not see all of it.
+          cap=${DIFF_CAP:-200000}
+          if [ "$(wc -c < "$RUNNER_TEMP/diff.full")" -gt "$cap" ]; then
+            { head -c "$cap" "$RUNNER_TEMP/diff.full"; echo
+              echo "(diff cut at $cap of $(wc -c < "$RUNNER_TEMP/diff.full") bytes; every changed file:)"
+              { grep -E '^diff --git ' "$RUNNER_TEMP/diff.full" || true; } | sed 's|^diff --git a/[^ ]* b/|  |'; } > "$RUNNER_TEMP/diff"
+            echo 'cut=1' >> "$GITHUB_OUTPUT"
+          else
+            mv "$RUNNER_TEMP/diff.full" "$RUNNER_TEMP/diff"
+          fi
           { gh pr view "$PR" -R "$REPO" --json title,body,author,reviews,comments --jq "$PR_TEXT"
             if [ -n "$ticket" ]; then echo; echo '# The ticket this pull request closes'; echo "$ticket"; fi
-            echo '# Diff'; echo '```diff'; gh api "repos/$REPO/pulls/$PR" -H 'Accept: application/vnd.github.diff'; echo '```'; } > "$RUNNER_TEMP/prompt.part"
+            echo '# Diff'; echo '```diff'; cat "$RUNNER_TEMP/diff"; echo '```'; } > "$RUNNER_TEMP/prompt.part"
           # Renamed only when complete, so Grok never reviews half a diff.
           mv "$RUNNER_TEMP/prompt.part" "$RUNNER_TEMP/prompt.md"
-          pi --print --no-tools --no-session --no-context-files --no-skills --no-mcp \
-              --system-prompt "$(cat "$RUNNER_TEMP/bar.md")" --provider litellm --model "$model" < "$RUNNER_TEMP/prompt.md" > "$RUNNER_TEMP/review.md" 2> "$RUNNER_TEMP/pi.err"
+          case "$model" in
+            review-claude) chain='review-claude review-fable' ;;
+            review-fable) chain='review-fable review-claude' ;;
+            *) chain='review-any review-qwen' ;;
+          esac
+          answered=''
+          for model in $chain; do
+            if pi --print --no-tools --no-session --no-context-files --no-skills --no-mcp \
+                --system-prompt "$(cat "$RUNNER_TEMP/bar.md")" --provider litellm --model "$model" < "$RUNNER_TEMP/prompt.md" > "$RUNNER_TEMP/review.md" 2> "$RUNNER_TEMP/pi.err"; then
+              answered=$model; break
+            fi
+            echo "::warning::$model did not answer: $(tail -c 500 "$RUNNER_TEMP/pi.err" | tr '\n' ' ')"
+          done
+          [ -n "$answered" ] || exit 1
+          model=$answered
           { echo 'model<<REVIEW_END'; echo "$model"; echo REVIEW_END; } >> "$GITHUB_OUTPUT"
           { echo 'review<<REVIEW_END'; echo "Review ($model, fleet-ops review.yml):"; echo; cat "$RUNNER_TEMP/review.md"; echo REVIEW_END; } >> "$GITHUB_OUTPUT"
       # The last resort for every build: Grok builds nothing, and pi-grok's own login on this
@@ -116,6 +146,7 @@ jobs:
           GH_TOKEN: ${{ secrets.APPROVER_TOKEN }}
           REVIEW: ${{ needs.review.outputs.review }}
           MODEL: ${{ needs.review.outputs.model }}
+          CUT: ${{ needs.review.outputs.cut }}
           # Test files the pull request removes, renames or deletes lines from: CODEOWNERS does
           # not cover tests/, so the bot holds these itself. https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files
           TEST_EDITS: >-
@@ -146,6 +177,7 @@ jobs:
             *) lead='' ;;
           esac
           [ "$event" != APPROVE ] || [ "$lead" = 1 ] || { event=COMMENT; REVIEW+=$'\n\nHeld for the owner: only the lead reviewer approves.'; owner_hold=1; }
+          [ "$event" != APPROVE ] || [ "$CUT" != 1 ] || { event=COMMENT; REVIEW+=$'\n\nHeld for the owner: the diff was too large to review whole.'; owner_hold=1; }
           # GitHub counts the code owner's own pull request as owner-reviewed, so the bot's
           # approval alone merged fleet-ops#11741. The bot never approves the owner's pull request.
           [ "$event" != APPROVE ] || [ "$author" != nish3451 ] || { event=COMMENT; REVIEW+=$'\n\nHeld for the owner: the owner opened this pull request.'; owner_hold=1; }
