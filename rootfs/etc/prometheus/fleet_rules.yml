@@ -284,15 +284,20 @@ groups:
       # request" (Python-urllib and curl probes alike), 15 and 9 refusals in the
       # last day; the success counter stood still for three days. The 429-only
       # matcher read a plan the fleet calls every day as idle. The CommandCode-only
-      # 400 branch above fixes that. The issue's other instance, the Anthropic credit,
-      # is #10327's undrawn shape and has resolved: ALERTS carried it from 13:57 to
-      # 14:17 UTC on 2026-12-02 and the next review-lane draw cleared it (1.02
-      # successful calls in the window and no ALERTS entry at 14:46 UTC). Run over
-      # the live series at 14:46 UTC this rule returns neither instance, while the
-      # 429-only body still returns CommandCode, so the ticket's two instances are
-      # settled by the fix and that burst, not by the closing line. The caller side of
-      # a 400/402 dead seat is already handled in the lane, which requeues the run as
-      # infra instead of striking it (fleet-ops#10680).
+      # 400 branch above fixes that, and the caller side of a 400/402 dead seat is
+      # already handled in the lane, which requeues the run as infra instead of
+      # striking it (fleet-ops#10680).
+      # fleet-ops#12197 (seen live 2026-12-06 11:23 UTC): the page this branch
+      # answers, the same wall still on. CommandCode's rows answered 400
+      # Openai.BadRequestError: 1 refusal in the 12-07 12:00 UTC hour and 3 in the
+      # 12-08 13:00 UTC hour, 4 since 12-06 (the 24-hour increase read 3.0 at
+      # 2026-12-09 00:00 UTC and 0 at 13:15 UTC), from pi, curl and Python-urllib
+      # calls, while the success counter stayed empty and the rows' state carried
+      # the page. The 429-only body still returns CommandCode there (4 at
+      # 2026-12-09 13:15 UTC, the state sum); run over the live series at
+      # 2026-12-09 13:15 UTC this rule returns no row at all, the 400 refusal
+      # series being younger than 24 hours, which is the suppression this branch
+      # adds. The recharge is Nish's call, not a dead row.
       # https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/
       # https://prometheus.io/docs/prometheus/latest/querying/functions/ (increase,
       # present_over_time)
