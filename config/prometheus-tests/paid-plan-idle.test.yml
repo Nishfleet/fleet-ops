@@ -351,3 +351,28 @@ tests:
       - eval_time: 36h
         alertname: PaidPlanIdle
         exp_alerts: []
+
+  # fleet-ops#12204 (seen live 2026-12-10): CommandCode's spent prepaid wallet.
+  # The provider answers 400 "You have insufficient credits" to every call (last
+  # success 2026-11-28), the same exception_status a dead model answers with
+  # (note 101 in docs/litellm-router-notes.md), so the refusal counter cannot
+  # tell the two apart and the wall branch stays 429-only (#11985): a fresh 400
+  # refusal does not quiet the plan, and the page stands until Nish recharges
+  # the wallet or says to remove the rows.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1"}'
+        values: '30x41'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",exception_status="400",exception_class="Openai.BadRequestError"}'
+        values: '1+1x40'
+    alert_rule_test:
+      # Refused for credits on every call all window: still fires.
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              api_base: https://api.commandcode.ai/provider/v1
+            exp_annotations:
+              summary: "paid plan https://api.commandcode.ai/provider/v1 has had no successful router response for 24 hours"
+              description: "The router answered no successful response for paid-plan endpoint https://api.commandcode.ai/provider/v1 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
