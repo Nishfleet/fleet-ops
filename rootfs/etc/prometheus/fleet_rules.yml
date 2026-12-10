@@ -268,6 +268,24 @@ groups:
       # counter's next rise (12:13 UTC), no rule change; the window stays 24 hours.
       # The issue also filed a blank instance bullet (this alert's only identity label
       # is api_base), so the filing template now falls back to api_base too.
+      # fleet-ops#12204 (seen live 2026-12-10): three plans at once, none a rule
+      # defect. CommandCode is a spent prepaid wallet: the provider answers 400
+      # "You have insufficient credits" to every call (last counted success
+      # 2026-11-28 12:30Z; /health probe on both rows 2026-12-10; rows cooled, and
+      # callers fall through). A credit wall arrives as a 400, not a 429, and the
+      # refusal counter cannot tell it from a dead model's 400 (note 101 in
+      # docs/litellm-router-notes.md), so the wall branch stays 429-only (#11985)
+      # and this page is the stale-refusal case working as specified until Nish
+      # recharges (removing the rows needs his yes). Alibaba Token Plan: the
+      # provider answers 403 "Access to model denied" to every qwen3.8-max call
+      # since 2026-12-08 ~16:00Z, 49 of them in the window (the assistant group
+      # draws it on roughly a third of Hermes chats; callers fall through) —
+      # eligibility on the plan, Nish's console. anthropic is #10327's mechanism:
+      # all rows healthy (state 0, never a refusal) and simply undrawn — the lead
+      # reviewer's lane drew nothing since 2026-12-03 and nobody has messaged
+      # tether since 11-04; the investigating run's own lane review lands a
+      # review-claude call and resolves it (#12091). No rule change; the window
+      # stays 24 hours.
       # https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/
       # https://prometheus.io/docs/prometheus/latest/querying/functions/ (increase,
       # present_over_time)
