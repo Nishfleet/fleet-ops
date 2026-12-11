@@ -230,6 +230,31 @@ groups:
       # day-long wall was observed live), and 17 hours is inside the window.
       # A plan in the blind gap — no successes since the restart and no refusal recorded
       # yet — still fires, which is how this wall surfaced at all.
+      # The status a wall arrives under is the vendor's own (fleet-ops#12207, seen live
+      # 2026-12-11): 429 is not the code every provider uses for it. CommandCode's prepaid
+      # balance ran dry on 2026-11-16 14:59 UTC and every call its rows have taken since
+      # answered 400 "You have insufficient credits to make this request. Please purchase
+      # more credits to continue using the service." (Openai.BadRequestError; 32 refusals
+      # over 7 days, both rows litellm_deployment_state=1, and no success counter since the
+      # router last restarted, so the plan fired off the state branch). Alibaba's Token Plan
+      # answered 403 "Access to model denied. Please make sure you are eligible for using
+      # the model." (Openai.APIError) to the qwen3.8-max rows from 2026-12-09 15:45 UTC, 43
+      # in 24 hours, with the plan's last success in the same minute: an entitlement change
+      # on the vendor's plan, and the success counters stood on 63 and 79 so increase()
+      # read 0. Both are the vendor refusing the plan's calls, which is this branch's
+      # subject, so it reads the codes they use for it: 429, 402, 403 and 400. 402 and 403
+      # are also the statuses the router never cools (router_settings,
+      # config/litellm-proxy.yaml), so a plan answering them keeps taking callers' calls for
+      # the whole wall and this counter is the only one that shows it is engaged; 400 is in
+      # because a prepaid balance drains to exactly that answer, and neither plan is a row
+      # the lane may repair or bench (config/paid-plans.json, AGENTS.md: a quota or limit
+      # error is never evidence that a row is dead). Left out, so a broken row still pages:
+      # 401 (a dead key), 404 (a wrong model id) and every 5xx, and a plan taking no calls
+      # at all — the branch needs a refusal inside the window. A refusal that stops for a
+      # whole window is stale and the plan fires again (the term below), so a plan that is
+      # topped up and still not drawn pages as before; the owner actions this pair needs
+      # (CommandCode's balance, Alibaba's model access) are Nish's call, recorded in the
+      # issue, not a rule or a row change.
       # fleet-ops#10327 (seen live 2026-11-17): on the quiet fleet (a few pinned sessions
       # a day — simple-shuffle deals each session's whole traffic to its first pick, which
       # the session pins then hold) a healthy plan can go a whole day unpicked. z.ai went
@@ -283,9 +308,9 @@ groups:
             )
             unless on (api_base)
             (
-              sum by (api_base) (label_replace(label_replace(increase(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status="429"}[24h]), "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses")) > 0
+              sum by (api_base) (label_replace(label_replace(increase(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status=~"429|402|403|400"}[24h]), "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses")) > 0
               or
-              sum by (api_base) ((label_replace(label_replace(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status="429"}, "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses")) unless (label_replace(label_replace(present_over_time(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status="429"}[24h] offset 24h), "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses"))) > 0
+              sum by (api_base) ((label_replace(label_replace(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status=~"429|402|403|400"}, "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses")) unless (label_replace(label_replace(present_over_time(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status=~"429|402|403|400"}[24h] offset 24h), "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses"))) > 0
             )
           )
         labels:
