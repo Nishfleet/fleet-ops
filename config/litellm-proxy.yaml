@@ -353,8 +353,10 @@ router_settings:
   cooldown_time: 60
   allowed_fails: 1
   # A 401 or 429 parks its row at once; with allowed_fails set, it would only count (fleet-ops#10756, #11723, docs.litellm.ai/docs/routing#cooldowns).
+  # An out-of-credit seat answers HTTP 400 (fleet-ops#12233), so a 400 parks its row the same way.
   allowed_fails_policy:
     AuthenticationErrorAllowedFails: 0
+    BadRequestErrorAllowedFails: 0
     RateLimitErrorAllowedFails: 0
   # a same-group retry re-hits the same wall; fallbacks fire on the first failure (fleet-ops#5792).
   num_retries: 0
