@@ -1,24 +1,104 @@
-# Daily update of the user-level tools that have no updater of their own,
-# run by fleet-update.service. Everything else updates itself:
-# - Ubuntu packages: unattended-upgrades (Ubuntu's default; a pending reboot is
-#   taken at 03:30 on Sunday, see rootfs/etc/apt/apt.conf.d/52fleet-unattended-upgrades).
-# - Container images: digest-pinned, bumped by Renovate PRs (.github/renovate.json).
-# - Claude Code: its own background auto-updater.
-# - Cua Spaces: pinned in host.yml, bumped by Renovate PRs, installed by the host play.
-- name: Update npm and uv tools
+# Nightly update of everything installed on the box that has an updater of its
+# own, run by fleet-update.service. Every tool has exactly one unattended updater:
+# - Ubuntu packages and the vendor apt repos (Anthropic, gh, Syncthing, Tailscale,
+#   Google Chrome, gVisor): unattended-upgrades, weekly (rootfs/etc/apt/apt.conf.d/
+#   52fleet-unattended-upgrades, fleet-ops#11922).
+# - Container images, ansible/host.yml pins (Cua Spaces, Pi): Renovate automerge
+#   (.github/renovate.json).
+# - npm globals: `npm update --global --prefix` (npm docs, config "prefix"). The
+#   prefix is named because ~/.local/bin/npm runs under /usr/local/bin/node, whose
+#   default prefix is /usr/local, an empty tree.
+# - Hermes, tincan, bun, rclone, uv, rustup: each one's own self-update command.
+# Updaters that replace worker engines (npm globals) run here, in the nightly
+# window, never mid-day. A tool with no updater fails the final assert.
+- name: Update every tool through its own updater
   hosts: localhost
   connection: local
   gather_facts: false
+  vars:
+    tool_home: /home/nish
+    tool_env:
+      HOME: /home/nish
+      PATH: /home/nish/.local/bin:/home/nish/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+    # Output that means "nothing to do"; anything else counts as changed.
+    unchanged_re: "(?i)(up to date|already|latest|unchanged|no update|nothing to)"
+    # Regular files allowed in the bin dirs: each is its own updater's binary or
+    # a stub of one named in the loop below.
+    self_updating: [npm, uv, uvx, bun, bunx, rclone, tincan, hermes, rustup]
   tasks:
-    - name: Update each tool through its own updater  # noqa: no-changed-when
+    - name: Update each tool through its own updater
       become: true
       become_user: nish
-      environment:
-        HOME: /home/nish
-        PATH: /home/nish/.local/bin:/usr/local/bin:/usr/bin:/bin
+      environment: "{{ tool_env }}"
       ansible.builtin.command:
         argv: "{{ item }}"
       loop:
-        - [npm, update, --global]
+        - [npm, update, --global, --prefix, /home/nish/.local]
         - [uv, tool, upgrade, --all]
+        - [uv, self, update]
+        - [bun, upgrade]
+        - [rclone, selfupdate]
+        - [tincan, upgrade]
+        - [rustup, update]
+      register: updaters
+      changed_when: updaters.rc == 0 and not ((updaters.stdout + updaters.stderr) is search(unchanged_re))
+      failed_when: false
       timeout: 900
+
+    - name: Read the Hermes version before the update
+      become: true
+      become_user: nish
+      environment: "{{ tool_env }}"
+      ansible.builtin.command: hermes --version
+      register: hermes_before
+      changed_when: false
+      failed_when: false
+
+    - name: Update Hermes on the stable channel
+      become: true
+      become_user: nish
+      environment: "{{ tool_env }}"
+      ansible.builtin.command:
+        argv: [hermes, update, --channel, stable, --yes, --no-gateway-restart]
+      register: hermes_update
+      changed_when: hermes_update.rc == 0 and not (hermes_update.stdout is search(unchanged_re))
+      failed_when: false
+      timeout: 900
+
+    - name: Read the Hermes version after the update
+      become: true
+      become_user: nish
+      environment: "{{ tool_env }}"
+      ansible.builtin.command: hermes --version
+      register: hermes_after
+      changed_when: false
+      failed_when: false
+
+    - name: Restart the Hermes gateway only when the version moved
+      ansible.builtin.systemd:
+        name: hermes-gateway
+        state: restarted
+      when: hermes_before.stdout != hermes_after.stdout
+
+    - name: List regular files in the tool bin dirs
+      ansible.builtin.find:
+        paths: [/home/nish/.local/bin, /usr/local/bin]
+        file_type: file
+        recurse: false
+      register: bin_files
+
+    - name: Fail the run when a tool has no declared updater or an updater failed
+      ansible.builtin.assert:
+        that:
+          - strays | length == 0
+          - failed_updaters | length == 0
+        fail_msg: >-
+          strays without a declared updater: {{ strays }};
+          updaters that failed: {{ failed_updaters }}
+      vars:
+        strays: >-
+          {{ bin_files.files | map(attribute='path') | map('basename')
+          | difference(self_updating) | sort }}
+        failed_updaters: >-
+          {{ (updaters.results | selectattr('rc', 'ne', 0) | map(attribute='item') | list)
+          + ([['hermes', 'update']] if hermes_update.rc != 0 else []) }}
