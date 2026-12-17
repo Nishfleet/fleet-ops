@@ -9,6 +9,7 @@ Unattended-Upgrade::Origins-Pattern {
         "origin=Syncthing";
         "origin=Tailscale";
         "origin=Google LLC";
+        "origin=Google";
 };
 // A pending reboot is taken in the Sunday 03:30 quiet window (fleet-ops#11922).
 // Automatic-Reboot-Time is passed to shutdown(8), which takes a time of day in
