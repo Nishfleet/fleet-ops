@@ -64,6 +64,12 @@ image contains), one call into a pinned seat:
     litellm maps it to AuthenticationError; the drilled body "Invalid API key
     provided." with type invalid_request_error maps to BadRequestError instead,
     which the router-level AuthenticationErrorAllowedFails cannot cool
+  a 400 "You have insufficient credits..." (fleet-ops#12252: the Command Code
+    plan's exhausted credits) arrives as BadRequestError; a row-level
+    BadRequestErrorAllowedFails 0 parks that row on its first 400 (the router's
+    429 park does not name the class), so BadRequestErrorRetries: 1 sends the
+    granted attempt to a live peer (/gone400, /okcapable) and the next call
+    goes straight to the peer
   an unkeyed status like 402 (plain APIError, no named key) gains one
     in-group attempt through DefaultRetries that 1.98.0 did not grant
 
@@ -224,6 +230,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 "code": "model_not_found",
             }}).encode()
             self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if "/gone400" in path:
+            body = json.dumps({"error": {
+                "message": "You have insufficient credits to make this request. Please purchase more credits to continue using the service.",
+                "type": "invalid_request_error",
+                "code": "insufficient_credits",
+            }}).encode()
+            self.send_response(400)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -441,7 +459,7 @@ def test_schema_accepts_the_live_config_and_each_reject_fails_on_the_retry_rule(
         live = yaml.safe_load(fh)
     assert [e.message for e in validator.iter_errors(live)] == []
     fixtures = sorted(glob.glob(REJECTS_GLOB))
-    assert len(fixtures) == 7, fixtures
+    assert len(fixtures) == 8, fixtures
     for path in fixtures:
         with open(path, "rb") as fh:
             doc = yaml.safe_load(fh)
@@ -779,6 +797,31 @@ def test_a_401_lane_retries_onto_the_peer_and_then_parks():
     assert pin == {"model_id": "seat-a"}, pin
 
 
+def test_a_400_insufficient_credits_lane_parks_and_retries_onto_the_peer():
+    """fleet-ops#12252: the two Command Code worker-capable rows answer a 400
+    "You have insufficient credits to make this request..." (type
+    invalid_request_error, code insufficient_credits), which litellm maps to
+    BadRequestError. The router-level RateLimitErrorAllowedFails 0 never cools
+    that class; the row's own model_info.allowed_fails_policy names
+    BadRequestError and parks the row on its first 400, so the granted
+    BadRequestErrorRetries: 1 attempt goes to a live peer and the next call
+    goes straight to the peer."""
+    server = _Server()
+    try:
+        batches, outcomes, pin = asyncio.run(_run(
+            server, RP_PROPOSED, "s-400-peer-and-park",
+            rows=_rows(server.port, seat_a_lane="/gone400", peer_lane="/okcapable",
+                       seat_a_row_policy={"BadRequestErrorAllowedFails": 0}),
+            calls=2))
+    finally:
+        server.close()
+    assert batches[0] == ["/gone400/chat/completions",
+                          "/okcapable/chat/completions"], batches
+    assert batches[1] == ["/okcapable/chat/completions"], batches
+    assert outcomes == ["ok", "ok"], outcomes
+    assert pin == {"model_id": "seat-a"}, pin
+
+
 if __name__ == "__main__":
     fns = [
         test_the_pinned_litellm_is_the_one_these_numbers_were_measured_on,
@@ -801,6 +844,7 @@ if __name__ == "__main__":
         test_a_403_wall_retries_the_pinned_row_then_falls_to_the_fallback,
         test_zero_retries_kick_a_403_wall_to_the_fallback,
         test_a_404_lane_retries_onto_the_peer_and_then_parks,
+        test_a_400_insufficient_credits_lane_parks_and_retries_onto_the_peer,
         test_a_401_lane_retries_onto_the_peer_and_then_parks,
         test_pin_survives_a_failed_then_fallback_success,
         test_the_migration_runs_the_proxy_image_from_the_deploy_not_on_every_start,
