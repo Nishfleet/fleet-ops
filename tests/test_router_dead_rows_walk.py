@@ -1,8 +1,9 @@
 """worker-capable answers while most of its rows are out of credit (fleet-ops#11723).
 
 Runs the live config/litellm-proxy.yaml rows and router_settings on a real litellm
-Router, with a plain http.server standing in for the providers. The z.ai and
-Command Code rows answer 429 (their plan limits, 2026-11-04), the rest answer 200.
+Router, with a plain http.server standing in for the providers. The z.ai rows answer
+429 (their plan limit) and the two Command Code rows answer their real 400 "You have
+insufficient credits..." (fleet-ops#12252), the rest answer 200.
 
   uvx --with "litellm==$(python tests/router_litellm_pin.py)" --with pytest==8.3.5 \
       --with jsonschema --with httpx python -m pytest -q tests/test_router_dead_rows_walk.py
@@ -48,8 +49,13 @@ class _Provider(http.server.BaseHTTPRequestHandler):
         row = self.path.split("/")[2]
         HITS.append(row)
         if self.path.startswith("/dead/"):
-            status, body = 429, {"error": {"message": "Weekly usage limit reached",
-                                           "type": "rate_limit_error", "code": "rate_limit_exceeded"}}
+            if "commandcode" in row:
+                status, body = 400, {"error": {
+                    "message": "You have insufficient credits to make this request. Please purchase more credits to continue using the service.",
+                    "type": "invalid_request_error", "code": "insufficient_credits"}}
+            else:
+                status, body = 429, {"error": {"message": "Weekly usage limit reached",
+                                               "type": "rate_limit_error", "code": "rate_limit_exceeded"}}
         else:
             status, body = 200, {
                 "id": "x", "object": "chat.completion", "created": 0,
@@ -78,11 +84,14 @@ def _worker_rows(config, port):
             continue
         row_id = row["model_info"]["id"]
         lane = "dead" if row["litellm_params"]["api_base"].startswith(OUT_OF_CREDIT) else "ok"
+        model_info = {"id": row_id, "supports_prompt_caching": True}
+        if "allowed_fails_policy" in row["model_info"]:
+            model_info["allowed_fails_policy"] = dict(row["model_info"]["allowed_fails_policy"])
         rows.append({
             "model_name": row["model_name"],
             "litellm_params": {"model": f"openai/{row_id}", "api_key": "k",
                                "api_base": f"http://127.0.0.1:{port}/{lane}/{row_id}"},
-            "model_info": {"id": row_id, "supports_prompt_caching": True},
+            "model_info": model_info,
         })
     return rows
 
@@ -115,10 +124,10 @@ async def _window(router, names, pinned_row):
 
 async def _windows(router, names, dead_rows):
     results = []
-    for window in range(2):
+    for pinned_row in dead_rows:
         router.cache.flush_cache()
         HITS.clear()
-        failures = await _window(router, names, dead_rows[window])
+        failures = await _window(router, names, pinned_row)
         results.append((failures, list(HITS)))
     return results
 
@@ -133,6 +142,24 @@ def test_every_worker_capable_name_retries_a_429_once_per_other_row():
         assert policies.get(name, {}).get("RateLimitErrorRetries", 0) == rows - 1, name
 
 
+def test_every_worker_capable_name_retries_a_400_once_per_other_row():
+    config = _live()
+    rows = sum(1 for r in config["model_list"] if r["model_name"] == "worker-capable")
+    policies = config["router_settings"].get("model_group_retry_policy", {})
+    for name in _worker_capable_names(config):
+        assert policies.get(name, {}).get("BadRequestErrorRetries", 0) == rows - 1, name
+
+
+def test_command_code_worker_capable_rows_park_on_their_first_400():
+    config = _live()
+    rows = [r for r in config["model_list"] if r["model_name"] == "worker-capable"
+            and r["litellm_params"]["api_base"].startswith("https://api.commandcode.ai/")]
+    assert len(rows) == 2
+    for row in rows:
+        assert row["model_info"].get("allowed_fails_policy") == {
+            "BadRequestErrorAllowedFails": 0}, row["model_info"]["id"]
+
+
 def test_worker_capable_never_falls_back():
     config = _live()
     settings = config["router_settings"]
@@ -145,7 +172,9 @@ def test_worker_capable_never_falls_back():
     (("allowed_fails_policy", "AuthenticationErrorAllowedFails"), None),
     (("allowed_fails_policy", "RateLimitErrorAllowedFails"), 1),
     (("model_group_retry_policy", "worker-capable", "RateLimitErrorRetries"), 14),
+    (("model_group_retry_policy", "worker-capable", "BadRequestErrorRetries"), 7),
     (("retry_policy", "RateLimitErrorRetries"), 3),
+    (("retry_policy", "BadRequestErrorRetries"), 2),
 ])
 def test_schema_rejects_a_lost_park_or_a_longer_walk(path, value):
     jsonschema = pytest.importorskip("jsonschema")
