@@ -4,7 +4,8 @@
 # OpenCode and Command Code keep paid plans, served as router rows below.
 model_list:
 # Paid plans (owner roster, fleet-ops#10935, 2026-11-01): Command Code, OpenCode Go, z.ai, MiniMax, Alibaba.
-# Plain rows: no order, weight, row cooldown or 429 park. A failed call is retried, then falls back (router_settings).
+# Plain rows: no order, weight, row cooldown or 429 park. Command Code adds only a row-level 400 park (fleet-ops#12272).
+# A failed call is retried, then falls back (router_settings).
 # Command Code carries z-ai/glm-5.3-flash only, 10 USD/day per row (fleet-ops#9744): a money cap, not a park.
 - model_name: worker-capable
   litellm_params:
@@ -24,6 +25,10 @@ model_list:
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
     id: commandcode-glm53flash-worker-capable
+    # A spent Command Code balance answers HTTP 400 insufficient_credits (fleet-ops#12272).
+    # The row-level policy cools that BadRequestError on its first answer so the retry walks on.
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
 - model_name: worker-capable
   litellm_params:
     model: openai/z-ai/glm-5.3-flash
@@ -42,6 +47,10 @@ model_list:
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
     id: commandcode-glm53flashb-worker-capable
+    # A spent Command Code balance answers HTTP 400 insufficient_credits (fleet-ops#12272).
+    # The row-level policy cools that BadRequestError on its first answer so the retry walks on.
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
 - model_name: worker-capable
   litellm_params:
     model: openai/deepseek-v4.1-flash
@@ -353,6 +362,7 @@ router_settings:
   cooldown_time: 60
   allowed_fails: 1
   # A 401 or 429 parks its row at once; with allowed_fails set, it would only count (fleet-ops#10756, #11723, docs.litellm.ai/docs/routing#cooldowns).
+  # The two Command Code rows also park on a 400 through their own model_info.allowed_fails_policy (fleet-ops#12272).
   allowed_fails_policy:
     AuthenticationErrorAllowedFails: 0
     RateLimitErrorAllowedFails: 0
@@ -362,14 +372,17 @@ router_settings:
   enable_tag_filtering: false
   # worker-capable has no fallback, so a 429 retries once per other row (7 rows: 6, the
   # 2026-11-10 rows cut) and walks past every parked row (fleet-ops#11723).
-  # Keyed by requested name, so each alias needs its own entry. Single-row groups keep retry_policy: 13 retries there sleep 92 s.
+  # A 400 retries once per out-of-credit row (4: two z.ai 429s and two Command Code 400s,
+  # fleet-ops#12272), bounded there so a non-parked 403/400 on another row is 5 same-row
+  # sends, not rows - 1 (7). Keyed by requested name, so each alias needs its own entry.
+  # Single-row groups keep retry_policy: 13 retries there sleep 92 s.
   model_group_retry_policy:
     worker-capable: &worker-capable-walk
       AuthenticationErrorRetries: 1
       RateLimitErrorRetries: 6
       TimeoutErrorRetries: 1
       InternalServerErrorRetries: 1
-      BadRequestErrorRetries: 1
+      BadRequestErrorRetries: 4
       ContentPolicyViolationErrorRetries: 0
       NotFoundErrorRetries: 1
       DefaultRetries: 1

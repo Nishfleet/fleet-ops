@@ -1,8 +1,9 @@
 """worker-capable answers while most of its rows are out of credit (fleet-ops#11723).
 
 Runs the live config/litellm-proxy.yaml rows and router_settings on a real litellm
-Router, with a plain http.server standing in for the providers. The z.ai and
-Command Code rows answer 429 (their plan limits, 2026-11-04), the rest answer 200.
+Router, with a plain http.server standing in for the providers. The z.ai rows answer
+429 (their plan limits, 2026-11-04), the Command Code rows answer 400
+insufficient_credits (spent plan, fleet-ops#12272), the rest answer 200.
 
   uvx --with "litellm==$(python tests/router_litellm_pin.py)" --with pytest==8.3.5 \
       --with jsonschema --with httpx python -m pytest -q tests/test_router_dead_rows_walk.py
@@ -50,6 +51,17 @@ class _Provider(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/dead/"):
             status, body = 429, {"error": {"message": "Weekly usage limit reached",
                                            "type": "rate_limit_error", "code": "rate_limit_exceeded"}}
+        elif self.path.startswith("/credit/"):
+            status, body = 400, {"error": {"message": "Insufficient credits",
+                                           "type": "invalid_request_error",
+                                           "code": "insufficient_credits"}}
+        elif self.path.startswith("/wall403/"):
+            status, body = 403, {"error": {"message": "Free tier has ended for this model. Use the paid slug.",
+                                           "type": "invalid_request_error"}}
+        elif self.path.startswith("/wall400/"):
+            status, body = 400, {"error": {"message": "Invalid request",
+                                           "type": "invalid_request_error",
+                                           "code": "invalid_request"}}
         else:
             status, body = 200, {
                 "id": "x", "object": "chat.completion", "created": 0,
@@ -71,25 +83,38 @@ def _live():
     return yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
 
 
-def _worker_rows(config, port):
+def _worker_rows(config, port, overrides=None):
+    overrides = overrides or {}
     rows = []
     for row in config["model_list"]:
         if row["model_name"] not in ("worker-capable", "worker-cheap"):
             continue
         row_id = row["model_info"]["id"]
-        lane = "dead" if row["litellm_params"]["api_base"].startswith(OUT_OF_CREDIT) else "ok"
+        api_base = row["litellm_params"]["api_base"]
+        if row_id in overrides:
+            lane = overrides[row_id]
+        elif api_base.startswith("https://api.commandcode.ai/"):
+            lane = "credit"
+        elif api_base.startswith(OUT_OF_CREDIT):
+            lane = "dead"
+        else:
+            lane = "ok"
+        model_info = {"id": row_id, "supports_prompt_caching": True}
+        policy = row["model_info"].get("allowed_fails_policy")
+        if policy is not None:
+            model_info["allowed_fails_policy"] = dict(policy)
         rows.append({
             "model_name": row["model_name"],
             "litellm_params": {"model": f"openai/{row_id}", "api_key": "k",
                                "api_base": f"http://127.0.0.1:{port}/{lane}/{row_id}"},
-            "model_info": {"id": row_id, "supports_prompt_caching": True},
+            "model_info": model_info,
         })
     return rows
 
 
-def _router(config, port):
+def _router(config, port, overrides=None):
     settings = {k: v for k, v in config["router_settings"].items() if k not in REDIS_KEYS}
-    return Router(model_list=_worker_rows(config, port), **settings)
+    return Router(model_list=_worker_rows(config, port, overrides), **settings)
 
 
 def _worker_capable_names(config):
@@ -133,6 +158,31 @@ def test_every_worker_capable_name_retries_a_429_once_per_other_row():
         assert policies.get(name, {}).get("RateLimitErrorRetries", 0) == rows - 1, name
 
 
+def test_command_code_rows_park_a_spent_balance_400():
+    config = _live()
+    command_code = [
+        r for r in config["model_list"]
+        if r["litellm_params"]["api_base"].startswith("https://api.commandcode.ai/")
+    ]
+    assert len(command_code) == 2, [r["model_info"]["id"] for r in command_code]
+    for row in command_code:
+        assert row["model_info"].get("allowed_fails_policy") == {
+            "BadRequestErrorAllowedFails": 0}, row["model_info"]["id"]
+
+
+def test_every_worker_capable_name_retries_a_400_once_per_out_of_credit_row():
+    config = _live()
+    out_of_credit = [
+        r for r in config["model_list"]
+        if r["model_name"] == "worker-capable"
+        and r["litellm_params"]["api_base"].startswith(OUT_OF_CREDIT)
+    ]
+    assert len(out_of_credit) == 4, [r["model_info"]["id"] for r in out_of_credit]
+    policies = config["router_settings"].get("model_group_retry_policy", {})
+    for name in _worker_capable_names(config):
+        assert policies.get(name, {}).get("BadRequestErrorRetries", 0) == len(out_of_credit), name
+
+
 def test_worker_capable_never_falls_back():
     config = _live()
     settings = config["router_settings"]
@@ -145,7 +195,9 @@ def test_worker_capable_never_falls_back():
     (("allowed_fails_policy", "AuthenticationErrorAllowedFails"), None),
     (("allowed_fails_policy", "RateLimitErrorAllowedFails"), 1),
     (("model_group_retry_policy", "worker-capable", "RateLimitErrorRetries"), 14),
+    (("model_group_retry_policy", "worker-capable", "BadRequestErrorRetries"), 5),
     (("retry_policy", "RateLimitErrorRetries"), 3),
+    (("retry_policy", "BadRequestErrorRetries"), 2),
 ])
 def test_schema_rejects_a_lost_park_or_a_longer_walk(path, value):
     jsonschema = pytest.importorskip("jsonschema")
@@ -175,16 +227,63 @@ def test_worker_capable_walks_past_out_of_credit_rows_across_cooldown_expiry():
     try:
         router = _router(config, srv.server_address[1])
         names = _worker_capable_names(config)
-        dead_rows = [d["model_info"]["id"] for d in router.model_list
-                     if "/dead/" in d["litellm_params"]["api_base"] and d["model_name"] == "worker-capable"]
+        out_of_credit_rows = [d["model_info"]["id"] for d in router.model_list
+                              if d["model_name"] == "worker-capable"
+                              and ("/credit/" in d["litellm_params"]["api_base"]
+                                   or "/dead/" in d["litellm_params"]["api_base"])]
+        command_code_rows = [r for r in out_of_credit_rows if r.startswith("commandcode")]
+        assert len(out_of_credit_rows) == 4, out_of_credit_rows
+        assert len(command_code_rows) == 2, command_code_rows
         cheap_rows = {d["model_info"]["id"] for d in router.model_list if d["model_name"] == "worker-cheap"}
-        windows = asyncio.run(_windows(router, names, dead_rows))
+        windows = asyncio.run(_windows(router, names, command_code_rows))
         for window, (failures, hits) in enumerate(windows):
             assert failures == [], (window, failures, hits)
             assert not cheap_rows & set(hits), hits
-            repeats = {r: hits.count(r) for r in dead_rows if hits.count(r) > 1}
+            repeats = {r: hits.count(r) for r in out_of_credit_rows if hits.count(r) > 1}
             assert repeats == {}, repeats
     finally:
         litellm.callbacks = saved_callbacks
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.parametrize("lane", ["wall403", "wall400"])
+def test_a_non_command_code_400_or_403_is_bounded_to_the_out_of_credit_walk(lane):
+    config = _live()
+    target = next(r for r in config["model_list"]
+                  if r["model_name"] == "worker-capable"
+                  and not r["litellm_params"]["api_base"].startswith(OUT_OF_CREDIT))
+    target_id = target["model_info"]["id"]
+    retries = config["router_settings"]["model_group_retry_policy"]["worker-capable"]["BadRequestErrorRetries"]
+    assert retries == 4, retries
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Provider)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    saved_callbacks = litellm.callbacks
+    litellm.callbacks = []
+    random.seed(12272)
+    try:
+        router = _router(config, srv.server_address[1], overrides={target_id: lane})
+        key = DeploymentAffinityCheck.get_session_affinity_cache_key(
+            model_group="worker-capable", session_id=f"s-{lane}", user_key=None)
+
+        async def call():
+            await router.cache.async_set_cache(key=key, value={"model_id": target_id}, ttl=600)
+            outcome = "ok"
+            try:
+                await router.acompletion(model="worker-capable",
+                                         messages=[{"role": "user", "content": "hi"}],
+                                         metadata={"session_id": f"s-{lane}"})
+            except Exception as e:  # noqa: BLE001
+                outcome = type(e).__name__
+            return outcome
+
+        HITS.clear()
+        outcome = asyncio.run(call())
+        hits = list(HITS)
+    finally:
+        litellm.callbacks = saved_callbacks
+        srv.shutdown()
+        srv.server_close()
+    assert outcome == "BadRequestError", outcome
+    assert hits == [target_id] * (retries + 1), hits
