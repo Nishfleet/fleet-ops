@@ -139,9 +139,17 @@ async def _window(router, names, pinned_row):
 
 
 async def _windows(router, names, dead_rows):
+    """One window per out-of-credit row: every row gets a session pinned to it.
+
+    Each window starts cold (the router cache and the cooldown store are flushed),
+    so a window whose pin is a z.ai row really opens on that row's 429 and then
+    meets the Command Code 400s mid-walk, instead of riding a cooldown the
+    previous window left behind (fleet-ops#12272).
+    """
     results = []
-    for window in range(2):
+    for window in range(len(dead_rows)):
         router.cache.flush_cache()
+        router.cooldown_cache.cooldown_store.flush_cache()
         HITS.clear()
         failures = await _window(router, names, dead_rows[window])
         results.append((failures, list(HITS)))
@@ -235,10 +243,17 @@ def test_worker_capable_walks_past_out_of_credit_rows_across_cooldown_expiry():
         assert len(out_of_credit_rows) == 4, out_of_credit_rows
         assert len(command_code_rows) == 2, command_code_rows
         cheap_rows = {d["model_info"]["id"] for d in router.model_list if d["model_name"] == "worker-cheap"}
-        windows = asyncio.run(_windows(router, names, command_code_rows))
+        # Every out-of-credit row is a pinned session: a z.ai pin opens with a 429 and
+        # then meets Command Code 400s mid-walk, so the 429 budget has to carry that
+        # walk to a live row too (fleet-ops#12272 review round 1).
+        windows = asyncio.run(_windows(router, names, out_of_credit_rows))
         for window, (failures, hits) in enumerate(windows):
             assert failures == [], (window, failures, hits)
             assert not cheap_rows & set(hits), hits
+            # The window opened on the row it was pinned to, so every out-of-credit
+            # row is drilled on its own wall: a z.ai pin opens on a 429 and then meets
+            # the Command Code 400s mid-walk (fleet-ops#12272 review round 1).
+            assert hits[0] == out_of_credit_rows[window], (window, hits)
             repeats = {r: hits.count(r) for r in out_of_credit_rows if hits.count(r) > 1}
             assert repeats == {}, repeats
     finally:
