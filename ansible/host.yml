@@ -57,8 +57,8 @@
     # place the version and the hash are written.
     # The first release that uses its own Space's key from cua.env is the floor this
     # pin keeps to, so no earlier release is ever written here.
-    tether_version: 0.7.1
-    tether_sha256: b753ed661e96ccdf7fcfd71f15e00f77fe65d9aee6105fd6b320fa185633104a
+    tether_version: 0.12.0
+    tether_sha256: 4fc9f13e26671953aa6438f365d50acf99fde0a68595b3781517e4fc14bba8d2
     # Everything below derives from the two pins. The directory and the cached
     # file carry the version AND the first 12 hex of the hash, so a new hash at
     # the same version is a new name and never reuses old content. The root and
