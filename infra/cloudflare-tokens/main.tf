@@ -167,7 +167,7 @@ locals {
       environment = "production"
       secret_name = "CLOUDFLARE_API_TOKEN"
       file        = null
-      account     = ["Workers Scripts Write", "D1 Write", "Queues Write", "Account Settings Read"]
+      account     = ["Workers Scripts Write", "D1 Write", "Queues Write", "Pages Write", "Account Settings Read"]
       zone        = ["Zone Read", "Workers Routes Write"]
       zones       = ["seofixkit.com"]
       vps_only    = false
