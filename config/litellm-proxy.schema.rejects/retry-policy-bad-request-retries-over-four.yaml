@@ -1,0 +1,437 @@
+# fleet-ops#12290: worker-capable retries a 400 once per out-of-credit row (4: two z.ai
+# 429 rows and two Command Code 400 rows). A fifth retry re-sends a non-parked 403/400
+# to the session-pinned row a sixth time, so 5 is refused.
+# This fixture is the live config with one line changed, so that line is the only fault.
+# undo: router_settings.model_group_retry_policy.worker-capable.BadRequestErrorRetries = 4
+# anthropic answers in the tether group only (fleet-ops#9980; Nishfleet/tether#7).
+# Long notes for this file: docs/litellm-router-notes.md
+# Devin and Cursor CLI lanes retired (item 9, 2026-10-28): Devin had no router route (404 on every base).
+# OpenCode and Command Code keep paid plans, served as router rows below.
+model_list:
+# Paid plans (owner roster, fleet-ops#10935, 2026-11-01): Command Code, OpenCode Go, z.ai, MiniMax, Alibaba.
+# Plain rows: no order, weight, row cooldown or 429 park. Command Code adds only a row-level 400 park (fleet-ops#12290).
+# A failed call is retried, then falls back (router_settings).
+# Command Code carries z-ai/glm-5.3-flash only, 10 USD/day per row (fleet-ops#9744): a money cap, not a park.
+- model_name: worker-capable
+  litellm_params:
+    model: openai/z-ai/glm-5.3-flash
+    api_base: https://api.commandcode.ai/provider/v1
+    api_key: os.environ/COMMANDCODE_API_KEY
+    tags:
+    - prepaid
+    - commandcode
+    input_cost_per_token: 3e-07
+    cache_read_input_token_cost: 6e-09
+    output_cost_per_token: 1.2e-06
+    max_budget: 10.0
+    budget_duration: 1d
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
+    id: commandcode-glm53flash-worker-capable
+    # A spent Command Code balance answers HTTP 400 insufficient_credits (fleet-ops#12290).
+    # The row-level policy cools that BadRequestError on its first answer so the retry walks on.
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
+- model_name: worker-capable
+  litellm_params:
+    model: openai/z-ai/glm-5.3-flash
+    api_base: https://api.commandcode.ai/provider/v1
+    api_key: os.environ/COMMANDCODE_API_KEY
+    tags:
+    - prepaid
+    - commandcode
+    input_cost_per_token: 3e-07
+    cache_read_input_token_cost: 6e-09
+    output_cost_per_token: 1.2e-06
+    max_budget: 10.0
+    budget_duration: 1d
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
+    id: commandcode-glm53flashb-worker-capable
+    # A spent Command Code balance answers HTTP 400 insufficient_credits (fleet-ops#12290).
+    # The row-level policy cools that BadRequestError on its first answer so the retry walks on.
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
+- model_name: worker-capable
+  litellm_params:
+    model: openai/deepseek-v4.1-flash
+    api_base: https://opencode.ai/zen/go/v1
+    api_key: os.environ/OPENCODE_API_KEY
+    reasoning_effort: max
+    extra_headers:
+      x-opencode-session: fleet-worker-capable
+    tags:
+    - prepaid
+    - opencode-go
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Same gateway and model as the removed key-2 rows (88.4% cache-read 7d, #9357 scoreboard); this row is the monthly-quota-walled Go endpoint (#9122) with little traffic of its own."
+    id: opencodego-ds41flash-worker-capable
+- model_name: worker-cheap
+  litellm_params:
+    model: openai/deepseek-v4.1-flash
+    api_base: https://opencode.ai/zen/go/v1
+    api_key: os.environ/OPENCODE_API_KEY
+    reasoning_effort: max
+    extra_headers:
+      x-opencode-session: fleet-worker-cheap
+    tags:
+    - prepaid
+    - opencode-go
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Same gateway and model as the removed key-2 rows (88.4% cache-read 7d, #9357 scoreboard); this row is the monthly-quota-walled Go endpoint (#9122) with little traffic of its own."
+    id: opencodego-ds41flash-worker-cheap
+- model_name: worker-capable
+  # z.ai Coding Plan slot (fleet-ops#10566, #10608). Two rows on the one coding-plan key (owner
+  # 2026-11-10, the audit, decision 14). No max_parallel_requests — note 21 in
+  # docs/litellm-router-notes.md; the plan's own 429s and the first-429 park pace the key.
+  litellm_params:
+    model: openai/glm-5.3-flash
+    api_base: https://api.z.ai/api/coding/paas/v4
+    api_key: os.environ/ZAI_API_KEY
+    tags:
+    - prepaid
+    - zai
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Z.AI caches automatically and reports cached_tokens (https://docs.z.ai/guides/capabilities/cache); 202 of 302 non-Pi callers show cached_tokens>0 (10048 of 10124 on 2026-10-03) while Pi's streamed replies carry no prompt_tokens_details (0 of 7652): LiteLLM v1.98.0 drops it (#9357). Direct probe blocked by the 429 code 1310 weekly limit until 2026-10-09."
+    id: zai-glm53flashi-worker-capable
+- model_name: worker-capable
+  litellm_params:
+    model: openai/glm-5.3-flash
+    api_base: https://api.z.ai/api/coding/paas/v4
+    api_key: os.environ/ZAI_API_KEY
+    tags:
+    - prepaid
+    - zai
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Z.AI caches automatically and reports cached_tokens (https://docs.z.ai/guides/capabilities/cache); 202 of 302 non-Pi callers show cached_tokens>0 (10048 of 10124 on 2026-10-03) while Pi's streamed replies carry no prompt_tokens_details (0 of 7652): LiteLLM v1.98.0 drops it (#9357). Direct probe blocked by the 429 code 1310 weekly limit until 2026-10-09."
+    id: zai-glm53flash-worker-capable
+# MiniMax token plan (the portal's Yearly Plus flat plan): the plan's quota is the cap, so no max_budget.
+- model_name: worker-capable
+  litellm_params:
+    model: anthropic/MiniMax-M3.1-Flash-Preview
+    api_base: https://api.minimax.io/anthropic
+    api_key: os.environ/MINIMAX_API_KEY
+    input_cost_per_token: 3e-07
+    output_cost_per_token: 1.2e-06
+    cache_read_input_token_cost: 6e-08
+    cache_creation_input_token_cost: 3.75e-07
+    tags:
+    - prepaid
+    - minimax
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "2026-10-07 #9357 scoreboard: 93.4% cache-read 7d on real router traffic."
+    id: minimax-m31-worker-capable
+- model_name: worker-capable
+  litellm_params:
+    model: anthropic/MiniMax-M3.1-Flash-Preview
+    api_base: https://api.minimax.io/anthropic
+    api_key: os.environ/MINIMAX_API_KEY
+    input_cost_per_token: 3e-07
+    output_cost_per_token: 1.2e-06
+    cache_read_input_token_cost: 6e-08
+    cache_creation_input_token_cost: 3.75e-07
+    tags:
+    - prepaid
+    - minimax
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "2026-10-07 #9357 scoreboard: 93.4% cache-read 7d on real router traffic."
+    id: minimax-m31b-worker-capable
+- model_name: worker-cheap
+  litellm_params:
+    model: anthropic/MiniMax-M3.1-Flash-Preview
+    api_base: https://api.minimax.io/anthropic
+    api_key: os.environ/MINIMAX_API_KEY
+    input_cost_per_token: 3e-07
+    output_cost_per_token: 1.2e-06
+    cache_read_input_token_cost: 6e-08
+    cache_creation_input_token_cost: 3.75e-07
+    tags:
+    - prepaid
+    - minimax
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "2026-10-07 #9357 scoreboard: 93.4% cache-read 7d on real router traffic."
+    id: minimax-m31-worker-cheap
+# Alibaba Token Plan: Qwen answers Hermes chat and judge calls (alias below), never a worker group (fleet-ops#10608); prepaid, so no max_budget.
+- model_name: assistant
+  litellm_params:
+    model: openai/qwen3.8-max
+    api_base: https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+    api_key: os.environ/ALIBABA_CODING_API_KEY
+    tags:
+    - prepaid
+    - alibaba
+    # qwen3.8-max reasons until the budget caps it; DashScope reads that budget only through extra_body (fleet-ops#9405).
+    extra_body:
+      enable_thinking: true
+      thinking_budget: 2048
+    # The row owns the thinking budget, so a caller's reasoning_effort is dropped here (fleet-ops#10109).
+    additional_drop_params:
+    - reasoning_effort
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Caches: direct probe 2026-10-07 on compatible-mode, call 2 cached_tokens 7168 of 7967 (90%); the endpoint reports prompt_tokens_details.cached_tokens."
+    id: alibaba-qwen38max-assistant
+# assistant: DeepSeek-V4.1-Flash on prepaid rows only, for the Hermes chat agent (Nish 2026-10-21).
+- model_name: assistant
+  litellm_params:
+    model: openai/deepseek-v4.1-flash
+    api_base: https://opencode.ai/zen/go/v1
+    api_key: os.environ/OPENCODE_API_KEY
+    reasoning_effort: max
+    extra_headers:
+      x-opencode-session: fleet-assistant
+    tags:
+    - prepaid
+    - opencode-go
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Same gateway and model as the removed key-2 rows (88.4% cache-read 7d, #9357 scoreboard); this row is the monthly-quota-walled Go endpoint (#9122) with little traffic of its own."
+    id: opencodego-ds41flash-assistant
+# Second assistant row (fleet-ops#11239): MiniMax is a flat plan already serving the worker groups.
+- model_name: assistant
+  litellm_params:
+    model: anthropic/MiniMax-M3.1-Flash-Preview
+    api_base: https://api.minimax.io/anthropic
+    api_key: os.environ/MINIMAX_API_KEY
+    input_cost_per_token: 3e-07
+    output_cost_per_token: 1.2e-06
+    cache_read_input_token_cost: 6e-08
+    cache_creation_input_token_cost: 3.75e-07
+    tags:
+    - prepaid
+    - minimax
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "2026-10-07 #9357 scoreboard: 93.4% cache-read 7d on real router traffic."
+    id: minimax-m31-assistant
+- model_name: tether
+  litellm_params:
+    model: anthropic/claude-sonnet-5-5
+    api_key: os.environ/ANTHROPIC_API_KEY
+    api_base: https://api.anthropic.com
+    cache_control_injection_points:
+    - location: message
+      role: system
+    - location: message
+      index: -1
+    tags:
+    - prepaid
+    - anthropic
+    order: 1
+    input_cost_per_token: 2e-06
+    cache_creation_input_token_cost: 2.5e-06
+    cache_read_input_token_cost: 1e-07
+    output_cost_per_token: 1e-05
+    max_parallel_requests: 4
+    # 5 min: a spent credit or a rate limit parks the row; `assistant` answers meanwhile (fleet-ops#9980).
+    cooldown_time: 300
+    max_budget: 50.0
+    budget_duration: 1d
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Caches: direct probe 2026-10-23 on api.anthropic.com/v1/messages with a 23403-token system block marked cache_control, call 1 cache_creation_input_tokens 23403, call 2 cache_read_input_tokens 23403 of 23414 (99.9%)."
+    id: anthropic-sonnet55-tether
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 1
+# The lead reviewer (owner 2026-11-13: "AI decides but only opus 5.5"): Opus 5.5 reviews the
+# lane PRs and decides the reserved classes itself. It has no fallback, so no other model ever
+# answers under this name: a failed call ends the review and the Grok step picks it up.
+# Only the review runner's virtual key lists this group.
+- model_name: review-claude
+  litellm_params:
+    model: anthropic/claude-opus-5-5
+    api_key: os.environ/ANTHROPIC_API_KEY
+    api_base: https://api.anthropic.com
+    tags:
+    - prepaid
+    - anthropic
+    input_cost_per_token: 4e-06
+    output_cost_per_token: 2e-05
+    max_budget: 20.0
+    budget_duration: 1d
+  model_info:
+    mode: chat
+    supports_prompt_caching: false
+    cache_proof: "Nothing repeats: each call is a new diff, and the shared system prompt (docs/review-bar.md) is under the 1024-token minimum cacheable prompt (docs.claude.com/en/docs/build-with-claude/prompt-caching)."
+    id: anthropic-opus55-review
+# The senior round's reviewer (owner 2026-11-13: "fable 5.2 will review it"). Round 3 of a lane PR
+# is built by the senior builder, and this group reviews it. It has no fallback either, for the
+# same reason as the row above. Only the review runner's virtual key lists this group.
+- model_name: review-fable
+  litellm_params:
+    model: anthropic/claude-fable-5-2
+    api_key: os.environ/ANTHROPIC_API_KEY
+    api_base: https://api.anthropic.com
+    tags:
+    - prepaid
+    - anthropic
+    input_cost_per_token: 8e-06
+    output_cost_per_token: 4e-05
+    max_budget: 5.0
+    budget_duration: 1d
+  model_info:
+    mode: chat
+    supports_prompt_caching: false
+    cache_proof: "Nothing repeats: each call is a new diff, as on the review-claude row."
+    id: anthropic-fable52-review
+# The review job's last reviewer (owner 2026-11-04: any family but the builder's, never MiniMax).
+# Qwen builds nothing, so it may review every PR. It falls back to nothing, so a review never
+# reaches a builder's row. Alibaba Token Plan is prepaid, so no max_budget.
+- model_name: review-qwen
+  litellm_params:
+    model: openai/qwen3.8-max
+    api_base: https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+    api_key: os.environ/ALIBABA_CODING_API_KEY
+    tags:
+    - prepaid
+    - alibaba
+    extra_body:
+      enable_thinking: true
+      thinking_budget: 2048
+    additional_drop_params:
+    - reasoning_effort
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Same model and endpoint as alibaba-qwen38max-assistant: direct probe 2026-10-07 on compatible-mode, call 2 cached_tokens 7168 of 7967 (90%)."
+    id: alibaba-qwen38max-review
+# The review job's group for every PR a pi run did not build (owner 2026-11-04: "need the others
+# as backup", never MiniMax). One DeepSeek row: the Qwen row has never served a call and left on
+# the owner's 2026-11-10 audit (decision 14; details off this public repo). A failed row cools
+# (https://docs.litellm.ai/docs/routing). No Claude row, because Claude builds these PRs,
+# no GLM row (GLM-5.3-Flash is a worker model only, fleet-ops#11847), and no fallback.
+# A pi build never asks for this group. Rows copy their source row.
+- model_name: review-any
+  litellm_params:
+    model: openai/deepseek-v4.1-flash
+    api_base: https://opencode.ai/zen/go/v1
+    api_key: os.environ/OPENCODE_API_KEY
+    reasoning_effort: max
+    extra_headers:
+      x-opencode-session: fleet-review-any
+    tags:
+    - prepaid
+    - opencode-go
+  model_info:
+    mode: chat
+    supports_prompt_caching: true
+    cache_proof: "Same gateway, model and key as opencodego-ds41flash-worker-capable (88.4% cache-read 7d, #9357 scoreboard)."
+    id: opencodego-ds41flash-review-any
+router_settings:
+  routing_strategy: simple-shuffle
+  # One task = one model: Pi sends x-litellm-session-id and session_affinity pins it to a row (fleet-ops#9015).
+  # prompt_caching is out (fleet-ops#12143, docs/litellm-router-notes.md note 22): its prefix pin held the
+  # whole group on one row for days while z.ai drew 0 of 529 calls on 2026-11-23. Rollback: re-add the word.
+  optional_pre_call_checks: ["session_affinity"]
+  # Pins and counters live in Redis because the proxy runs 2 workers; host/port/password, never redis_url.
+  redis_host: 127.0.0.1
+  redis_port: 6379
+  redis_password: os.environ/REDIS_PASSWORD
+  # 600 s: the p99 gap inside a session is 214 s, so a live pin holds and a dead-row pin expires in 10 min. The fix is upstream (fleet-ops#9411); the session-hop alert on the SELECT-only grafana_ro source (config/grafana/provisioning/alerting/session-hop.yaml, fleet-ops#9475) bounds the damage meanwhile.
+  deployment_affinity_ttl_seconds: 600
+  # A desk alias renames the group a job already picked, so the 3-day token trial changes compaction alone (fleet-ops#9330). Long note 14: docs/litellm-router-notes.md
+  model_group_alias:
+    worker-capable-desk: worker-capable
+    worker-public: worker-capable
+    worker-public-desk: worker-capable
+    # The judge group is gone (fleet-ops#10935); old judge callers land on assistant, where the Qwen row now sits.
+    judge: assistant
+  # worker-cheap and assistant rise to worker-capable; worker-capable never falls down (fleet-ops#10040).
+  # A row answering 402/403 is never cooled, so that call reaches the caller and Pi retries it.
+  fallbacks:
+    - worker-cheap: [worker-capable]
+    - assistant: [worker-capable]
+    - tether: [assistant]
+  cooldown_time: 60
+  allowed_fails: 1
+  # A 401 or 429 parks its row at once; with allowed_fails set, it would only count (fleet-ops#10756, #11723, docs.litellm.ai/docs/routing#cooldowns).
+  # The two Command Code rows also park on a 400 through their own model_info.allowed_fails_policy (fleet-ops#12290).
+  allowed_fails_policy:
+    AuthenticationErrorAllowedFails: 0
+    RateLimitErrorAllowedFails: 0
+  # a same-group retry re-hits the same wall; fallbacks fire on the first failure (fleet-ops#5792).
+  num_retries: 0
+  timeout: 1800
+  enable_tag_filtering: false
+  # worker-capable has no fallback, so a 429 retries once per other row (7 rows: 6, the
+  # 2026-11-10 rows cut) and walks past every parked row (fleet-ops#11723).
+  # A 400 retries once per out-of-credit row (4: two z.ai 429s and two Command Code 400s,
+  # fleet-ops#12290), bounded there so a non-parked 403/400 on another row is 5 same-row
+  # sends, not rows - 1 (7). Keyed by requested name, so each alias needs its own entry.
+  # Single-row groups keep retry_policy: 13 retries there sleep 92 s.
+  model_group_retry_policy:
+    worker-capable: &worker-capable-walk
+      AuthenticationErrorRetries: 1
+      RateLimitErrorRetries: 6
+      TimeoutErrorRetries: 1
+      InternalServerErrorRetries: 1
+      BadRequestErrorRetries: 5
+      ContentPolicyViolationErrorRetries: 0
+      NotFoundErrorRetries: 1
+      DefaultRetries: 1
+    worker-capable-desk: *worker-capable-walk
+    worker-public: *worker-capable-walk
+    worker-public-desk: *worker-capable-walk
+  retry_policy:
+    # Measured on the PINNED_LITELLM in tests/test_router_retry_policy_no_cross_seat.py: re-measure on a bump (fleet-ops#9427).
+    AuthenticationErrorRetries: 1
+    RateLimitErrorRetries: 2
+    TimeoutErrorRetries: 1
+    InternalServerErrorRetries: 1
+    BadRequestErrorRetries: 1
+    ContentPolicyViolationErrorRetries: 0
+    NotFoundErrorRetries: 1
+    DefaultRetries: 1
+litellm_settings:
+  drop_params: true
+  callbacks:
+  - prometheus
+  # /metrics lists every seat, hashed key and caller address; LiteLLM's key check on it
+  # (https://docs.litellm.ai/docs/proxy/prometheus) must stay on.
+  require_auth_for_metrics_endpoint: true
+general_settings:
+  pass_through_endpoints:
+    - path: "/jev"
+      # Vercel AI Gateway (Nish 2026-10-04 "vercel"): TypeSafe direct ran out of credits.
+      target: "https://ai-gateway.vercel.sh/v4/ai/evaluation-model"
+      cost_per_request: 0.000015
+      auth: true
+      headers:
+        Authorization: "Bearer os.environ/VERCEL_AI_GATEWAY_JEV_KEY"
+        ai-model-id: "typesafe-ai/jev"
+        ai-evaluation-model-specification-version: "4"
+        ai-gateway-protocol-version: "0.0.1"
+        ai-gateway-auth-method: "api-key"
+  # real traffic is the probe: background checks spent the same free quota (Nish 2026-09-28).
+  background_health_checks: false
+  # The spend log keeps every request and response body for ever otherwise (2.9 GB, 766k rows):
+  # LiteLLM's own retention job deletes rows older than this
+  # (https://docs.litellm.ai/docs/proxy/spend_logs).
+  maximum_spend_logs_retention_period: "30d"
+  # The container's DATABASE_URL is the single source (host localhost), so a credential change is one env edit (fleet-ops#10020).
+  database_url: os.environ/DATABASE_URL
+  master_key: os.environ/LITELLM_MASTER_KEY
+  # without this, startup prisma migrate deploy stalls every restart.
+  disable_prisma_schema_update: true
