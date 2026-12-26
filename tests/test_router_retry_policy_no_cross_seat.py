@@ -441,7 +441,7 @@ def test_schema_accepts_the_live_config_and_each_reject_fails_on_the_retry_rule(
         live = yaml.safe_load(fh)
     assert [e.message for e in validator.iter_errors(live)] == []
     fixtures = sorted(glob.glob(REJECTS_GLOB))
-    assert len(fixtures) == 7, fixtures
+    assert len(fixtures) == 8, fixtures
     for path in fixtures:
         with open(path, "rb") as fh:
             doc = yaml.safe_load(fh)
