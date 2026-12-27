@@ -1,0 +1,32 @@
+# fleet-ops#12297: Command Code answers an out-of-credit call with a 400 BadRequestError,
+# which litellm 1.105.0 does not cool unless the deployment policy names the class. Every
+# row on its API base must carry model_info.allowed_fails_policy.BadRequestErrorAllowedFails 0,
+# so the first 400 parks that row for router cooldown_time 60 s and the worker-capable walk
+# retries onto a healthy peer. This row omits the park.
+# undo: model_list[0].model_info.allowed_fails_policy = {BadRequestErrorAllowedFails: 0}
+model_list:
+- model_name: worker-capable
+  litellm_params:
+    model: openai/z-ai/glm-5.3-flash
+    api_base: https://api.commandcode.ai/provider/v1
+    api_key: os.environ/COMMANDCODE_API_KEY
+  model_info:
+    supports_prompt_caching: true
+    cache_proof: "fixture row: only the missing 400 park named in this file is under test (fleet-ops#12297)."
+router_settings:
+  redis_host: 127.0.0.1
+  redis_port: 6379
+  redis_password: os.environ/REDIS_PASSWORD
+  optional_pre_call_checks:
+  - session_affinity
+  deployment_affinity_ttl_seconds: 600
+  fallbacks: []
+  retry_policy:
+    AuthenticationErrorRetries: 1
+    RateLimitErrorRetries: 2
+    TimeoutErrorRetries: 1
+    InternalServerErrorRetries: 1
+    BadRequestErrorRetries: 1
+    ContentPolicyViolationErrorRetries: 0
+    NotFoundErrorRetries: 1
+    DefaultRetries: 1
