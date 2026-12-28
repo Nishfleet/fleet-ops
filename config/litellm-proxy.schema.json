@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Hard gate for config/litellm-proxy.yaml (fleet-ops#8653). Nish 2026-09-28: no benching unless he says so. A failed row is never taken out of rotation: no bench list. Router-level cooldown_time holds a failed row for at most 60 s. Every model_list row must declare its cache capability: model_info.supports_prompt_caching (boolean) and model_info.cache_proof (non-empty string, date plus measured cached tokens or a doc link), because ~0% cache-read on four provider groups was 70% of uncached router tokens and no rule forced a new seat to say which case it is (fleet-ops#9365). router_settings.redis_host, redis_port and redis_password (os.environ/REDIS_PASSWORD) are required and redis_url is forbidden (v1.98.0 drops the password when redis_url is set; the cache has requirepass): session_affinity pins live in the Router cache, and without Redis each of the proxy's 2 worker processes keeps its own pin, so a session flips between rows with no failure (fleet-ops#9015). LiteLLM v1.98.0 never reads a redis_url under general_settings. Paid-plan rows are plain (owner roster, fleet-ops#10935, 2026-11-01): no order, weight, row cooldown or row 429-park rule lives here; a failed call is retried, then falls back. One router-level rule parks any row on its first 429 (allowed_fails_policy.RateLimitErrorAllowedFails 0), and worker-capable and its aliases retry a 429 once per other row (model_group_retry_policy), so a call walks past out-of-credit rows to a healthy one instead of failing (fleet-ops#11723: 11 of 14 worker-capable rows were out of credit, each 429 only counted toward allowed_fails 1, and a worker died on the 429). tests/test_router_dead_rows_walk.py holds both on the live config.",
+  "$comment": "Hard gate for config/litellm-proxy.yaml (fleet-ops#8653). Nish 2026-09-28: no benching unless he says so. A failed row is never taken out of rotation: no bench list. Router-level cooldown_time holds a failed row for at most 60 s. Every model_list row must declare its cache capability: model_info.supports_prompt_caching (boolean) and model_info.cache_proof (non-empty string, date plus measured cached tokens or a doc link), because ~0% cache-read on four provider groups was 70% of uncached router tokens and no rule forced a new seat to say which case it is (fleet-ops#9365). router_settings.redis_host, redis_port and redis_password (os.environ/REDIS_PASSWORD) are required and redis_url is forbidden (v1.98.0 drops the password when redis_url is set; the cache has requirepass): session_affinity pins live in the Router cache, and without Redis each of the proxy's 2 worker processes keeps its own pin, so a session flips between rows with no failure (fleet-ops#9015). LiteLLM v1.98.0 never reads a redis_url under general_settings. Paid-plan rows are plain (owner roster, fleet-ops#10935, 2026-11-01): no order, weight, row cooldown or row 429-park rule lives here; a failed call is retried, then falls back. One router-level rule parks any row on its first 429 (allowed_fails_policy.RateLimitErrorAllowedFails 0), and worker-capable and its aliases retry a 429 once per other row (model_group_retry_policy), so a call walks past out-of-credit rows to a healthy one instead of failing (fleet-ops#11723: 11 of 14 worker-capable rows were out of credit, each 429 only counted toward allowed_fails 1, and a worker died on the 429). tests/test_router_dead_rows_walk.py holds both on the live config. A row may also carry its own model_info.allowed_fails_policy (fleet-ops#12303): LiteLLM 1.105.0 skips cooldown evaluation for most 4xx answers, so a 400 'insufficient credits' from a paid row left the row healthy, the session pin put the same dead row back on the retry and the worker run died. A row-level allowed_fails_policy is the only opt-in LiteLLM 1.105.0 honours for a 400 (litellm/router_utils/cooldown_handlers.py, _has_explicit_allowed_fails_policy_for_exception), so the two Command Code rows name BadRequestErrorAllowedFails 0 and park on that 400. It is a park, not a bench: the row stays in the roster and in rotation, and the recharge is the owner's call.",
   "type": "object",
   "required": ["model_list", "router_settings"],
   "if": { "properties": { "model_list": { "contains": { "$ref": "#/$defs/tetherGroupRow" } } } },
@@ -149,6 +149,36 @@
           }
         },
         {
+          "$comment": "fleet-ops#12303: the two Command Code rows (the paid plan whose credit ran out on 2026-12-28) must carry the row-level credit park: model_info.allowed_fails_policy.BadRequestErrorAllowedFails 0. LiteLLM 1.105.0 cools no 4xx answer by default, so without this the row stayed healthy, the session pin handed the retry back to it and the worker run died (AgentRunFailureShare). Removing a Command Code row from the roster is an owner decision (CODEOWNERS) and needs no schema change; losing the park on a row that stays is a config regression and fails here.",
+          "items": {
+            "if": {
+              "type": "object",
+              "required": ["model_info"],
+              "properties": {
+                "model_info": {
+                  "type": "object",
+                  "required": ["id"],
+                  "properties": { "id": { "enum": ["commandcode-glm53flash-worker-capable", "commandcode-glm53flashb-worker-capable"] } }
+                }
+              }
+            },
+            "then": {
+              "required": ["model_info"],
+              "properties": {
+                "model_info": {
+                  "required": ["allowed_fails_policy"],
+                  "properties": {
+                    "allowed_fails_policy": {
+                      "required": ["BadRequestErrorAllowedFails"],
+                      "properties": { "BadRequestErrorAllowedFails": { "const": 0 } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
           "$comment": "Tether's Claude row: every row named tether is the pinned row, every row on the Anthropic key is the tether row, the review-claude row or the review-fable row, and there is at most one of each, so a second tether row, a tether row on another model or provider, or the Anthropic key on another group all fail here. Absence is allowed (the schema's own reject cases are built without it); router_settings.fallbacks requires tether -> assistant whenever the row exists.",
           "allOf": [
             { "contains": { "$ref": "#/$defs/tetherGroupRow" }, "minContains": 0, "maxContains": 1 },
@@ -184,7 +214,15 @@
             "properties": {
               "cooldown_time": { "$ref": "#/$defs/rowCooldown" },
               "supports_prompt_caching": { "type": "boolean" },
-              "cache_proof": { "type": "string", "minLength": 1 }
+              "cache_proof": { "type": "string", "minLength": 1 },
+              "allowed_fails_policy": {
+                "$comment": "fleet-ops#12303: a row-level allowed_fails_policy, read by LiteLLM 1.105.0 from model_info only (litellm/router_utils/cooldown_handlers.py, _get_deployment_cooldown_policy - litellm_params is copied into the provider request and must not carry router-only keys). It names the exception classes this row parks on; the value is the number of failures of that class the row tolerates before it parks. BadRequestErrorAllowedFails 0 is the opt-in that makes a 400 park the row: LiteLLM skips cooldown evaluation for most 4xx answers by default (_is_cooldown_required), so a router-level BadRequestErrorAllowedFails is ignored, while a row-level one that names the class overrides that default (_has_explicit_allowed_fails_policy_for_exception). The two Command Code rows (the paid plan whose credit ran out) carry 0 and park on the first insufficient-credit 400; the tether row carries 1 (fleet-ops#9980) so a single 400 does not park a row with no fallback. It is a park, not a bench: the row stays in the roster and in rotation, and the recharge is the owner's call.",
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "BadRequestErrorAllowedFails": { "type": "integer", "minimum": 0, "maximum": 1 }
+                }
+              }
             }
           }
         }
