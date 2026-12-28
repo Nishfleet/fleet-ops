@@ -22,7 +22,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ansible-core systemd >/dev/null
       - name: The host play parses (it is the deploy; a broken play breaks the box)
         run: ansible-playbook --syntax-check -i localhost, ansible/host.yml
-      - uses: ansible/ansible-lint@9bce2bfb8f4a984e6b13767bc0d6bf0a49492164 # v26.10.1, fail-open tasks (#11636)
+      - uses: ansible/ansible-lint@b5609548ec49df35aabb89b6cb71de8f398cd195 # v26.10.1, fail-open tasks (#11636)
       - name: Unit files verify (three merges broke the box in one night, 2026-10-29)
         shell: bash
         run: |
@@ -43,7 +43,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/w:ro" -w /w --entrypoint sh prom/prometheus:v2.45.3@sha256:1534519c0a215a47840bfa09991b6262fb302989b734fc1073b2844445b04313 -c 'promtool check rules rootfs/etc/prometheus/*_rules.yml && promtool test rules config/prometheus-tests/*.test.yml'
           docker run --rm -v "$PWD:/w:ro" -w /w --entrypoint amtool prom/alertmanager:v0.26.0@sha256:361db356b33041437517f1cd298462055580585f26555c317df1a3caf2868552 check-config rootfs/etc/alertmanager/alertmanager.yml
-      - uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1, workflow security (#8457, #11686)
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.8.1, workflow security (#8457, #11686)
         with: {advanced-security: false, version: 1.32.0}
       - name: Workflow files lint
         uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
