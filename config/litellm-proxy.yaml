@@ -24,6 +24,16 @@ model_list:
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
     id: commandcode-glm53flash-worker-capable
+    # fleet-ops#12303: CommandCode answered 400 "insufficient credits" on 2026-12-28 and
+    # the row was never cooled, so the session pin put the same dead row back on the
+    # retry and the worker run died (AgentRunFailureShare). A row-level
+    # allowed_fails_policy is the only LiteLLM 1.105.0 opt-in that cools a 400: the
+    # router-level one is ignored for 4xx by default (litellm/router_utils/
+    # cooldown_handlers.py, _is_cooldown_required). It parks this row for the
+    # cooldown window; the row stays paid, in the roster and in rotation, and
+    # recharges are still the owner's call. Long note 23.
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
 - model_name: worker-capable
   litellm_params:
     model: openai/z-ai/glm-5.3-flash
@@ -42,6 +52,11 @@ model_list:
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
     id: commandcode-glm53flashb-worker-capable
+    # fleet-ops#12303: same CommandCode credit wall on the second row (see
+    # commandcode-glm53flash-worker-capable). The row parks on its first
+    # insufficient-credit 400; it is not benched and not removed.
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
 - model_name: worker-capable
   litellm_params:
     model: openai/deepseek-v4.1-flash
