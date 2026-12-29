@@ -219,15 +219,24 @@ groups:
       # monthly usage limit answered 429 to every call while callers fell back to other
       # rows, and the vendor resets the plan itself. The closing branch suppresses a plan
       # the router holds a 429 refusal for — used to the max, not idle, which the deleted
-      # Grafana rule's annotation already carried. The refusal export is the router's
-      # per-process counter, born at the plan's first refusal, so it is read over the same
-      # 24-hour window as the success term: increase() cannot see a counter that was born
-      # at 1 and stayed flat (the way the live one was seen), so a second term keeps the
-      # plan quiet while its refusal series is less than 24 hours old — one
-      # present_over_time() does not find 24 hours earlier. A refusal older than the
-      # window is a stale one from any cause and the plan is being paid for nothing, so
-      # the alert fires again. A parked row is probed rarely (no 429 for 17 hours of a
-      # day-long wall was observed live), and 17 hours is inside the window.
+      # Grafana rule's annotation already carried. A 400 refusal is the same wall when the
+      # provider is refusing for credit (fleet-ops#12174, seen live 2026-12-02): CommandCode's
+      # prepaid balance emptied and both its rows answered 400 "You have insufficient
+      # credits to make this request", while the plan was called every day — the balance is
+      # spent, the plan was used to the max, and the recharge is Nish's call, not a dead row.
+      # Only CommandCode has been seen walling that way, so only CommandCode's api_base takes
+      # 400 beside 429 and the shared matcher stays 429-only: a 400 anywhere else is the
+      # router's generic BadRequestError, which a misconfigured row (wrong model name, bad
+      # params, a dropped field) answers on every call just as an empty balance does, and
+      # the plan has to keep firing — a dead row is the case this alert exists to catch.
+      # The refusal export is the router's per-process counter, born at the plan's first
+      # refusal, so it is read over the same 24-hour window as the success term: increase()
+      # cannot see a counter that was born at 1 and stayed flat (the way the live one was
+      # seen), so a second term keeps the plan quiet while its refusal series is less than
+      # 24 hours old — one present_over_time() does not find 24 hours earlier. A refusal
+      # older than the window is a stale one from any cause and the plan is being paid for
+      # nothing, so the alert fires again. A parked row is probed rarely (no 429 for 17 hours
+      # of a day-long wall was observed live), and 17 hours is inside the window.
       # A plan in the blind gap — no successes since the restart and no refusal recorded
       # yet — still fires, which is how this wall surfaced at all.
       # fleet-ops#10327 (seen live 2026-11-17): on the quiet fleet (a few pinned sessions
@@ -268,6 +277,22 @@ groups:
       # counter's next rise (12:13 UTC), no rule change; the window stays 24 hours.
       # The issue also filed a blank instance bullet (this alert's only identity label
       # is api_base), so the filing template now falls back to api_base too.
+      # fleet-ops#12174 (seen live 2026-12-02): CommandCode again, this time a credit wall,
+      # not an undrawn plan. Its prepaid balance emptied (`config/paid-plans.json`: prepaid,
+      # #8855 recharged by Nish 2026-09-28) and every call from 2026-11-29 answered
+      # 400 Openai.BadRequestError "You have insufficient credits to make this
+      # request" (Python-urllib and curl probes alike), 15 and 9 refusals in the
+      # last day; the success counter stood still for three days. The 429-only
+      # matcher read a plan the fleet calls every day as idle. The CommandCode-only
+      # 400 branch above fixes that. The issue's other instance, the Anthropic credit,
+      # is #10327's undrawn shape and has resolved: ALERTS carried it from 13:57 to
+      # 14:17 UTC on 2026-12-02 and the next review-lane draw cleared it (1.02
+      # successful calls in the window and no ALERTS entry at 14:46 UTC). Run over
+      # the live series at 14:46 UTC this rule returns neither instance, while the
+      # 429-only body still returns CommandCode, so the ticket's two instances are
+      # settled by the fix and that burst, not by the closing line. The caller side of
+      # a 400/402 dead seat is already handled in the lane, which requeues the run as
+      # infra instead of striking it (fleet-ops#10680).
       # https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/
       # https://prometheus.io/docs/prometheus/latest/querying/functions/ (increase,
       # present_over_time)
@@ -285,7 +310,11 @@ groups:
             (
               sum by (api_base) (label_replace(label_replace(increase(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status="429"}[24h]), "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses")) > 0
               or
+              sum by (api_base) (label_replace(label_replace(increase(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*",exception_status="400"}[24h]), "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses")) > 0
+              or
               sum by (api_base) ((label_replace(label_replace(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status="429"}, "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses")) unless (label_replace(label_replace(present_over_time(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*|https://api\\.minimax\\.io/anthropic.*|https://api\\.z\\.ai/api/coding/paas/v4.*|https://opencode\\.ai/zen/go/v1.*|https://token-plan\\.ap-southeast-1\\.maas\\.aliyuncs\\.com/compatible-mode/v1.*|https://api\\.anthropic\\.com.*",exception_status="429"}[24h] offset 24h), "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses"))) > 0
+              or
+              sum by (api_base) ((label_replace(label_replace(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*",exception_status="400"}, "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses")) unless (label_replace(label_replace(present_over_time(litellm_deployment_failure_responses_total{job="litellm",api_base=~"https://api\\.commandcode\\.ai/provider/v1.*",exception_status="400"}[24h] offset 24h), "api_base", "$1", "api_base", "(.*)/v1/messages"), "api_base", "$1", "api_base", "(.*/v1)/responses"))) > 0
             )
           )
         labels:

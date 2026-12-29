@@ -3,11 +3,14 @@
 # alerts, one idle for 24 hours does, and a row the success counter has never
 # seen (no successful call since the last router restart) fires off
 # litellm_deployment_state, while an endpoint outside config/paid-plans.json
-# stays quiet. A plan the provider itself is refusing for quota (a 429 usage
-# wall) is used, not idle: while the router holds a 429 refusal for the plan
-# inside the window it stays quiet, a refusal older than the window is stale and
-# does not silence it, and the silence after a restart with neither successes
-# nor refusals recorded still fires (fleet-ops#11985).
+# stays quiet. A plan the provider itself is refusing for quota is used, not
+# idle: while the router holds a 429 refusal for the plan inside the window it
+# stays quiet, a refusal older than the window is stale and does not silence it,
+# and the silence after a restart with neither successes nor refusals recorded
+# still fires (fleet-ops#11985). A 400 counts the same way only for CommandCode,
+# the one plan seen sending its credit wall as a 400 "insufficient credits"
+# refusal; a 400 on any other plan is a bad request — a dead row answering every
+# call — and still fires (fleet-ops#12174).
 # https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/
 rule_files:
   - ../../rootfs/etc/prometheus/fleet_rules.yml
@@ -181,6 +184,114 @@ tests:
             exp_annotations:
               summary: "paid plan https://opencode.ai/zen/go/v1 has had no successful router response for 24 hours"
               description: "The router answered no successful response for paid-plan endpoint https://opencode.ai/zen/go/v1 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
+
+  # fleet-ops#12174 (seen live 2026-12-02): CommandCode's prepaid balance emptied;
+  # every call answered 400 Openai.BadRequestError "You have insufficient credits to
+  # make this request", the success counter stood still since 2026-11-29 and the plan
+  # was called every day. The 429-only wall matcher read it as idle. A 400 refusal is
+  # the same wall: the balance is spent, the plan is used to the max, and the recharge
+  # is Nish's call. The 400 refusals inside the window keep it quiet, and the window
+  # still re-fires when the last refusal is older than 24 hours.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1"}'
+        values: '30x41'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",exception_status="400",exception_class="Openai.BadRequestError"}'
+        values: '2+1x40'
+    alert_rule_test:
+      # A 400 refusal every hour through the window: walled, not idle.
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts: []
+      - eval_time: 32h
+        alertname: PaidPlanIdle
+        exp_alerts: []
+
+  # The refusals stop at t=4h (a recharge, or the plan no longer drawn): the last
+  # 400 is 27 hours old at t=32h, outside the window, so the plan is idle again.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1"}'
+        values: '30x41'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",exception_status="400",exception_class="Openai.BadRequestError"}'
+        values: '2+1x4 6x40'
+    alert_rule_test:
+      # The last 400 is inside the window at t=26h: quiet.
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts: []
+      # The last 400 is 27 hours old at t=32h: fires.
+      - eval_time: 32h
+        alertname: PaidPlanIdle
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              api_base: https://api.commandcode.ai/provider/v1
+            exp_annotations:
+              summary: "paid plan https://api.commandcode.ai/provider/v1 has had no successful router response for 24 hours"
+              description: "The router answered no successful response for paid-plan endpoint https://api.commandcode.ai/provider/v1 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
+
+  # A plan whose rows have not succeeded since the router restart has no success
+  # counter, only litellm_deployment_state; the 400 refusals on the same plan keep
+  # the wall quiet across that state branch too, instead of firing off the state.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_state{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",model_id="commandcode-glm53flash-worker-capable",litellm_model_name="z-ai/glm-5.3-flash"}'
+        values: '1x41'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",exception_status="400",exception_class="Openai.BadRequestError"}'
+        values: '1+1x40'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts: []
+
+  # A 400 outside CommandCode is the router's generic BadRequestError, not a wall
+  # (#12174 review): a misconfigured row (wrong model name, bad params, a dropped
+  # field) answers 400 on every call just as an empty balance does, and the plan
+  # has to keep firing — a dead row is what this alert exists to catch. z.ai with
+  # a flat success counter and nothing but 400s in the window fires.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.z.ai/api/coding/paas/v4"}'
+        values: '30x41'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.z.ai/api/coding/paas/v4",exception_status="400",exception_class="Openai.BadRequestError"}'
+        values: '2+1x40'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              api_base: https://api.z.ai/api/coding/paas/v4
+            exp_annotations:
+              summary: "paid plan https://api.z.ai/api/coding/paas/v4 has had no successful router response for 24 hours"
+              description: "The router answered no successful response for paid-plan endpoint https://api.z.ai/api/coding/paas/v4 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
+
+  # CommandCode's 400 counter is read the same way as the 429 one: a series born
+  # at 1 and flat (a parked row, no further probes) is invisible to increase(),
+  # so the young-refusal term keeps the plan quiet while the counter is younger
+  # than the window, and a stale one older than the window re-fires.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1"}'
+        values: '30x41'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",exception_status="400",exception_class="Openai.BadRequestError"}'
+        values: '_x4 1x40'
+    alert_rule_test:
+      # The refusal is 22 hours old at t=26h: inside the window, still walled.
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts: []
+      # The refusal is 28 hours old at t=32h: past the window, the plan is idle.
+      - eval_time: 32h
+        alertname: PaidPlanIdle
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              api_base: https://api.commandcode.ai/provider/v1
+            exp_annotations:
+              summary: "paid plan https://api.commandcode.ai/provider/v1 has had no successful router response for 24 hours"
+              description: "The router answered no successful response for paid-plan endpoint https://api.commandcode.ai/provider/v1 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
 
   # fleet-ops#11884 (seen live 2026-11-10): the router exports a deployment's
   # state under its configured api_base, while the counter only carries the
