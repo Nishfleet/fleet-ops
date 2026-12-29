@@ -1,0 +1,60 @@
+# fleet-ops#12252: worker-capable has no fallback, so its 400 "insufficient credits"
+# retry budget is one per other row (7 rows, so 6), the same walk as the 429 park.
+# A larger BadRequestErrorRetries on its model_group_retry_policy entry is refused.
+# The rows and router_settings are the live config's two Command Code worker-capable
+# rows plus its own router_settings, which pass the schema alone, so the change above
+# is the only one in this file.
+# undo: router_settings.model_group_retry_policy.worker-capable.BadRequestErrorRetries = 6
+model_list:
+- model_name: worker-capable
+  litellm_params:
+    model: openai/z-ai/glm-5.3-flash
+    api_base: https://api.commandcode.ai/provider/v1
+    api_key: os.environ/COMMANDCODE_API_KEY
+  model_info:
+    supports_prompt_caching: true
+    cache_proof: "Test fixture: live cache_proof omitted; only the retry walk rule is under test."
+    id: commandcode-glm53flash-worker-capable
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
+- model_name: worker-capable
+  litellm_params:
+    model: openai/z-ai/glm-5.3-flash
+    api_base: https://api.commandcode.ai/provider/v1
+    api_key: os.environ/COMMANDCODE_API_KEY
+  model_info:
+    supports_prompt_caching: true
+    cache_proof: "Test fixture: live cache_proof omitted; only the retry walk rule is under test."
+    id: commandcode-glm53flashb-worker-capable
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
+router_settings:
+  optional_pre_call_checks:
+  - session_affinity
+  redis_host: 127.0.0.1
+  redis_port: 6379
+  redis_password: os.environ/REDIS_PASSWORD
+  deployment_affinity_ttl_seconds: 600
+  fallbacks: []
+  allowed_fails_policy:
+    AuthenticationErrorAllowedFails: 0
+    RateLimitErrorAllowedFails: 0
+  model_group_retry_policy:
+    worker-capable:
+      AuthenticationErrorRetries: 1
+      RateLimitErrorRetries: 6
+      TimeoutErrorRetries: 1
+      InternalServerErrorRetries: 1
+      BadRequestErrorRetries: 7
+      ContentPolicyViolationErrorRetries: 0
+      NotFoundErrorRetries: 1
+      DefaultRetries: 1
+  retry_policy:
+    AuthenticationErrorRetries: 1
+    RateLimitErrorRetries: 2
+    TimeoutErrorRetries: 1
+    InternalServerErrorRetries: 1
+    BadRequestErrorRetries: 1
+    ContentPolicyViolationErrorRetries: 0
+    NotFoundErrorRetries: 1
+    DefaultRetries: 1
