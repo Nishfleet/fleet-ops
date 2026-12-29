@@ -5,6 +5,7 @@
 model_list:
 # Paid plans (owner roster, fleet-ops#10935, 2026-11-01): Command Code, OpenCode Go, z.ai, MiniMax, Alibaba.
 # Plain rows: no order, weight, row cooldown or 429 park. A failed call is retried, then falls back (router_settings).
+# A row-level 400 park is the one opt-in litellm requires to cool a non-401/408/429 4XX (fleet-ops#12187).
 # Command Code carries z-ai/glm-5.3-flash only, 10 USD/day per row (fleet-ops#9744): a money cap, not a park.
 - model_name: worker-capable
   litellm_params:
@@ -23,6 +24,11 @@ model_list:
     mode: chat
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
+    # fleet-ops#12187: a dry prepaid balance answers 400 "insufficient credits".
+    # Naming BadRequestError here is litellm's per-row opt-in to cool a 4XX it
+    # otherwise never cools, so the group's 400 retry cannot re-pick this row.
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
     id: commandcode-glm53flash-worker-capable
 - model_name: worker-capable
   litellm_params:
@@ -41,6 +47,11 @@ model_list:
     mode: chat
     supports_prompt_caching: true
     cache_proof: "Caches: direct probe 2026-10-15 on api.commandcode.ai z-ai/glm-5.3-flash, 3 calls on a 19287-token prefix, cached_tokens 0/19264/19264 (fleet-ops#9744)."
+    # fleet-ops#12187: a dry prepaid balance answers 400 "insufficient credits".
+    # Naming BadRequestError here is litellm's per-row opt-in to cool a 4XX it
+    # otherwise never cools, so the group's 400 retry cannot re-pick this row.
+    allowed_fails_policy:
+      BadRequestErrorAllowedFails: 0
     id: commandcode-glm53flashb-worker-capable
 - model_name: worker-capable
   litellm_params:
@@ -362,14 +373,18 @@ router_settings:
   enable_tag_filtering: false
   # worker-capable has no fallback, so a 429 retries once per other row (7 rows: 6, the
   # 2026-11-10 rows cut) and walks past every parked row (fleet-ops#11723).
-  # Keyed by requested name, so each alias needs its own entry. Single-row groups keep retry_policy: 13 retries there sleep 92 s.
+  # A dry CommandCode prepaid balance answers a 400 "insufficient credits" on both of
+  # its rows; the row-level BadRequestErrorAllowedFails 0 parks each one, and the two
+  # 400 retries spend one on the other CommandCode row and one on a live peer
+  # (fleet-ops#12187). Keyed by requested name, so each alias needs its own entry.
+  # Single-row groups keep retry_policy: 13 retries there sleep 92 s.
   model_group_retry_policy:
     worker-capable: &worker-capable-walk
       AuthenticationErrorRetries: 1
       RateLimitErrorRetries: 6
       TimeoutErrorRetries: 1
       InternalServerErrorRetries: 1
-      BadRequestErrorRetries: 1
+      BadRequestErrorRetries: 2
       ContentPolicyViolationErrorRetries: 0
       NotFoundErrorRetries: 1
       DefaultRetries: 1
