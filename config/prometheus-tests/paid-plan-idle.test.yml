@@ -351,3 +351,42 @@ tests:
       - eval_time: 36h
         alertname: PaidPlanIdle
         exp_alerts: []
+
+  # fleet-ops#12172 (seen live 2026-11-29): CommandCode, but the rows are refused,
+  # not undrawn. From 2026-11-29 the endpoint answered HTTP 400 BadRequestError to
+  # every z-ai/glm-5.3-flash call: the success counter series is gone since the
+  # router restart, both rows sit in partial outage, and the window's refusals are
+  # all 400s (worker traffic and probe draws alike). A 400 is not a 429 wall - the
+  # plan is not being used to the max - so the closing 429 branch must not silence
+  # it: the plan fires and stays loud until the provider answers 200 again.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_state{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",model_id="commandcode-glm53flash-worker-capable",litellm_model_name="z-ai/glm-5.3-flash"}'
+        # Partial outage (1) through the eval times, so the resolve below is
+        # cleared by the success landing, not by the series vanishing.
+        values: '1x36'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",model_id="commandcode-glm53flash-worker-capable",litellm_model_name="z-ai/glm-5.3-flash",exception_class="Openai.BadRequestError",exception_status="400"}'
+        # Two refusals an hour through t=29h, then the endpoint heals and the
+        # refusals stop (the counter goes flat). Being 400s they never match the
+        # 429 suppression, before or after the heal.
+        values: '0+2x29 58x7'
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",model_id="commandcode-glm53flash-worker-capable"}'
+        # The provider heals at t=29h: flat 0 until then, 3 from t=30h.
+        values: '0x29 3x7'
+    alert_rule_test:
+      # 24 hours of refusals, no success anywhere in the window, no 429 in it
+      # either: the plan fires and the refusal counter does not silence it.
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              api_base: https://api.commandcode.ai/provider/v1
+            exp_annotations:
+              summary: "paid plan https://api.commandcode.ai/provider/v1 has had no successful router response for 24 hours"
+              description: "The router answered no successful response for paid-plan endpoint https://api.commandcode.ai/provider/v1 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
+      # The heal at t=29h puts 3 successes inside the 24-hour window at t=30h:
+      # resolved on the plan's own next answer, while the 400 counter still rises.
+      - eval_time: 30h
+        alertname: PaidPlanIdle
+        exp_alerts: []
