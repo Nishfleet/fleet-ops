@@ -128,7 +128,8 @@ def test_every_worker_capable_name_retries_a_429_once_per_other_row():
     rows = sum(1 for r in config["model_list"] if r["model_name"] == "worker-capable")
     policies = config["router_settings"].get("model_group_retry_policy", {})
     assert config["router_settings"].get("allowed_fails_policy") == {
-        "AuthenticationErrorAllowedFails": 0, "RateLimitErrorAllowedFails": 0}
+        "AuthenticationErrorAllowedFails": 0, "BadRequestErrorAllowedFails": 0,
+        "RateLimitErrorAllowedFails": 0}
     for name in _worker_capable_names(config):
         assert policies.get(name, {}).get("RateLimitErrorRetries", 0) == rows - 1, name
 
@@ -144,6 +145,8 @@ def test_worker_capable_never_falls_back():
 @pytest.mark.parametrize("path, value", [
     (("allowed_fails_policy", "AuthenticationErrorAllowedFails"), None),
     (("allowed_fails_policy", "RateLimitErrorAllowedFails"), 1),
+    (("allowed_fails_policy", "BadRequestErrorAllowedFails"), None),
+    (("allowed_fails_policy", "BadRequestErrorAllowedFails"), 1),
     (("model_group_retry_policy", "worker-capable", "RateLimitErrorRetries"), 14),
     (("retry_policy", "RateLimitErrorRetries"), 3),
 ])

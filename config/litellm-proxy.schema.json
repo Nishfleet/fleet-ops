@@ -230,12 +230,13 @@
         },
         "retry_policy": { "allOf": [ { "$ref": "#/$defs/retryPolicy" }, { "properties": { "RateLimitErrorRetries": { "maximum": 2 } } } ] },
         "allowed_fails_policy": {
-          "$comment": "fleet-ops#10756, #11723: with allowed_fails set, LiteLLM counts a 401 or 429 toward it instead of cooling the row at once (docs.litellm.ai/docs/routing, When are deployments cooled down). Both keys are required at 0, so every row parks on its first 401 or 429 and the granted retry goes to a peer.",
+          "$comment": "fleet-ops#10756, #11723: with allowed_fails set, LiteLLM counts a 401 or 429 toward it instead of cooling the row at once (docs.litellm.ai/docs/routing, When are deployments cooled down). fleet-ops#12233: an out-of-credit seat answers HTTP 400, which LiteLLM files as BadRequestError and never cools, so every worker call died on it. All three keys are required at 0, so every row parks on its first 401, 400 or 429 and the granted retry goes to a peer.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["AuthenticationErrorAllowedFails", "RateLimitErrorAllowedFails"],
+          "required": ["AuthenticationErrorAllowedFails", "BadRequestErrorAllowedFails", "RateLimitErrorAllowedFails"],
           "properties": {
             "AuthenticationErrorAllowedFails": { "const": 0 },
+            "BadRequestErrorAllowedFails": { "const": 0 },
             "RateLimitErrorAllowedFails": { "const": 0 }
           }
         },
