@@ -3,11 +3,12 @@
 # alerts, one idle for 24 hours does, and a row the success counter has never
 # seen (no successful call since the last router restart) fires off
 # litellm_deployment_state, while an endpoint outside config/paid-plans.json
-# stays quiet. A plan the provider itself is refusing for quota (a 429 usage
-# wall) is used, not idle: while the router holds a 429 refusal for the plan
-# inside the window it stays quiet, a refusal older than the window is stale and
-# does not silence it, and the silence after a restart with neither successes
-# nor refusals recorded still fires (fleet-ops#11985).
+# stays quiet. A plan the provider itself is refusing at a usage wall (a 400
+# credit balance, 402 spent credit, 403 eligibility, or 429 quota refusal) is
+# used, not idle: while the router holds a wall refusal for the plan inside the
+# window it stays quiet, a refusal older than the window is stale and does not
+# silence it, and the silence after a restart with neither successes nor
+# refusals recorded still fires (fleet-ops#11985, fleet-ops#12319).
 # https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/
 rule_files:
   - ../../rootfs/etc/prometheus/fleet_rules.yml
@@ -181,6 +182,70 @@ tests:
             exp_annotations:
               summary: "paid plan https://opencode.ai/zen/go/v1 has had no successful router response for 24 hours"
               description: "The router answered no successful response for paid-plan endpoint https://opencode.ai/zen/go/v1 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
+
+  # fleet-ops#12319 (seen live 2026-12-29): a wall the provider stamps 400,
+  # not 429. CommandCode's prepaid balance ran out and every call answered 400
+  # BadRequestError "You have insufficient credits to make this request.
+  # Please purchase more credits to continue using the service." The success
+  # counter stood still while the refusal counter kept climbing: walled, not
+  # idle, so the plan stays quiet.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1"}'
+        values: '30x41'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.commandcode.ai/provider/v1",exception_status="400",exception_class="Openai.BadRequestError"}'
+        values: '1+1x40'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts: []
+      - eval_time: 32h
+        alertname: PaidPlanIdle
+        exp_alerts: []
+
+  # fleet-ops#12319, second instance: Alibaba's token plan answers every call
+  # 403 APIError "Access to model denied. Please make sure you are eligible for
+  # using the model." A refusal first seen inside the window (flat at 1 from
+  # t=4h) suppresses while young and stops suppressing once it is older than the
+  # window, exactly like the 429 case above.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"}'
+        values: '30x41'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",exception_status="403",exception_class="Openai.APIError"}'
+        values: '_x4 1x40'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts: []
+      - eval_time: 32h
+        alertname: PaidPlanIdle
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              api_base: https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+            exp_annotations:
+              summary: "paid plan https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1 has had no successful router response for 24 hours"
+              description: "The router answered no successful response for paid-plan endpoint https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
+
+  # A refusal that is not a usage wall still fires: a 404 is a model the
+  # provider ended, a dead row the plan is being paid for nothing on.
+  - interval: 1h
+    input_series:
+      - series: 'litellm_deployment_success_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.z.ai/api/coding/paas/v4"}'
+        values: '30x41'
+      - series: 'litellm_deployment_failure_responses_total{job="litellm",instance="127.0.0.1:4001",api_base="https://api.z.ai/api/coding/paas/v4",exception_status="404",exception_class="Openai.NotFoundError"}'
+        values: '1+1x40'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: PaidPlanIdle
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              api_base: https://api.z.ai/api/coding/paas/v4
+            exp_annotations:
+              summary: "paid plan https://api.z.ai/api/coding/paas/v4 has had no successful router response for 24 hours"
+              description: "The router answered no successful response for paid-plan endpoint https://api.z.ai/api/coding/paas/v4 in the last 24 hours (plans: config/paid-plans.json). Callers moved on, or its rows in config/litellm-proxy.yaml are dead and the plan is being paid for nothing."
 
   # fleet-ops#11884 (seen live 2026-11-10): the router exports a deployment's
   # state under its configured api_base, while the counter only carries the
